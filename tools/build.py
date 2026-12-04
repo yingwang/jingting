@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+"""Fetch the chosen recordings, make the site's audio files and its catalogue and credits.
+
+    python3 -I tools/build.py <chosen catalogue.json>
+
+Each recording is fetched once into .cache/src (kept out of the site), one at a time and a second
+apart, from the source the catalogue names; archive.org's own MP3 copy of a FLAC is taken where
+there is one, to fetch a fifth as much. Each becomes audio/<id>.m4a, AAC at 96 kb/s, its loudness
+brought to one level so no piece is suddenly louder than the one before.
+"""
+import html, json, os, shutil, subprocess, sys, time, urllib.parse, urllib.request
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SRC = os.path.join(ROOT, '.cache', 'src')
+UA = {'User-Agent': 'calm-classical-site/0.1'}
+FFMPEG = os.environ.get('FFMPEG') or shutil.which('ffmpeg') or 'ffmpeg'
+FFPROBE = os.environ.get('FFPROBE') or shutil.which('ffprobe') or 'ffprobe'
+
+COMPOSERS_ZH = {
+    'Bach': '巴赫', 'Johann Sebastian Bach': '巴赫', 'Satie': '萨蒂', 'Erik Satie': '萨蒂',
+    'Debussy': '德彪西', 'Claude Debussy': '德彪西', 'Chopin': '肖邦', 'Frédéric Chopin': '肖邦',
+    'Frederic Chopin': '肖邦', 'Schubert': '舒伯特', 'Franz Schubert': '舒伯特',
+    'Beethoven': '贝多芬', 'Ludwig van Beethoven': '贝多芬', 'Mozart': '莫扎特',
+    'Wolfgang Amadeus Mozart': '莫扎特', 'Pachelbel': '帕赫贝尔', 'Johann Pachelbel': '帕赫贝尔',
+    'Grieg': '格里格', 'Edvard Grieg': '格里格', 'Fauré': '福雷', 'Gabriel Fauré': '福雷',
+    'Elgar': '埃尔加', 'Edward Elgar': '埃尔加', 'Massenet': '马斯奈', 'Jules Massenet': '马斯奈',
+    'Saint-Saëns': '圣桑', 'Camille Saint-Saëns': '圣桑', 'Mendelssohn': '门德尔松',
+    'Felix Mendelssohn': '门德尔松', 'Schumann': '舒曼', 'Robert Schumann': '舒曼',
+    'Brahms': '勃拉姆斯', 'Johannes Brahms': '勃拉姆斯', 'Field': '菲尔德', 'John Field': '菲尔德',
+    'Ravel': '拉威尔', 'Maurice Ravel': '拉威尔', 'Handel': '亨德尔', 'George Frideric Handel': '亨德尔',
+    'Vivaldi': '维瓦尔第', 'Antonio Vivaldi': '维瓦尔第', 'Haydn': '海顿', 'Joseph Haydn': '海顿',
+    'Tchaikovsky': '柴可夫斯基', 'Pyotr Ilyich Tchaikovsky': '柴可夫斯基', 'Liszt': '李斯特',
+    'Franz Liszt': '李斯特', 'Dvořák': '德沃夏克', 'Antonín Dvořák': '德沃夏克', 'Scarlatti': '斯卡拉蒂',
+    'Domenico Scarlatti': '斯卡拉蒂', 'Couperin': '库普兰', 'François Couperin': '库普兰',
+    'Rameau': '拉莫', 'Jean-Philippe Rameau': '拉莫', 'Albinoni': '阿尔比诺尼', 'Corelli': '科雷利',
+    'Arcangelo Corelli': '科雷利', 'Gluck': '格鲁克', 'Christoph Willibald Gluck': '格鲁克',
+    'Alexander Borodin': '鲍罗丁', 'Anonymous (attr. Antonio Rubira)': '佚名', 'Josef Suk': '苏克',
+    'Johann Sebastian Bach, arr. Alexander Siloti': '巴赫（西洛季改编）', 'Muzio Clementi': '克莱门蒂',
+    'Tomaso Albinoni': '阿尔比诺尼',
+    'Tárrega': '塔雷加', 'Francisco Tárrega': '塔雷加', 'Sor': '索尔', 'Fernando Sor': '索尔',
+}
+
+def get(url, path):
+    req = urllib.request.Request(url, headers=UA)
+    with urllib.request.urlopen(req, timeout=120) as r, open(path + '.part', 'wb') as f:
+        while True:
+            b = r.read(1 << 16)
+            if not b: break
+            f.write(b)
+    os.replace(path + '.part', path)
+
+def smaller_copy(item):
+    """archive.org keeps an MP3 made from each FLAC; take it rather than the FLAC where it is there."""
+    url = item['file_url']
+    if item.get('source') != 'archive.org' or not url.lower().endswith('.flac'): return url
+    try:
+        parts = urllib.parse.urlparse(url).path.split('/')
+        ident, name = parts[2], urllib.parse.unquote('/'.join(parts[3:]))
+        meta = json.load(urllib.request.urlopen(urllib.request.Request('https://archive.org/metadata/' + ident, headers=UA), timeout=60))
+        time.sleep(1)
+        stem = name.rsplit('.', 1)[0]
+        for f in meta.get('files', []):
+            if f.get('name', '').rsplit('.', 1)[0] == stem and f.get('format') in ('VBR MP3', '320Kbps MP3', 'Ogg Vorbis'):
+                return 'https://archive.org/download/%s/%s' % (ident, urllib.parse.quote(f['name']))
+    except Exception as e:
+        print('  no smaller copy:', e)
+    return url
+
+def main(chosen):
+    items = json.load(open(chosen))
+    os.makedirs(SRC, exist_ok=True)
+    os.makedirs(os.path.join(ROOT, 'audio'), exist_ok=True)
+    out = []
+    for item in items:
+        tid = item['id']
+        dest = os.path.join(ROOT, 'audio', tid + '.m4a')
+        if not os.path.exists(dest):
+            url = smaller_copy(item)
+            ext = url.rsplit('.', 1)[-1].lower()[:5]
+            src = os.path.join(SRC, tid + '.' + ext)
+            if not os.path.exists(src):
+                print('fetch', tid, url)
+                try:
+                    get(url, src)
+                except Exception as e:
+                    print('  skipped:', e)
+                    time.sleep(float(os.environ.get("FETCH_GAP", "1")))
+                    continue
+                time.sleep(float(os.environ.get("FETCH_GAP", "1")))
+            subprocess.run([FFMPEG, '-hide_banner', '-loglevel', 'error', '-y', '-i', src, '-vn', '-ac', '2',
+                            '-af', 'loudnorm=I=-22:TP=-2:LRA=15', '-ar', '44100',
+                            '-c:a', 'aac_at', '-b:a', '96k', '-movflags', '+faststart', dest], check=True)
+        dur = float(subprocess.run([FFPROBE, '-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', dest],
+                                   capture_output=True, text=True).stdout.strip() or 0)
+        out.append({
+            'id': tid, 'mood': item['mood'],
+            'composer': item['composer'], 'composer_zh': COMPOSERS_ZH.get(item['composer'], item['composer']),
+            'title': item['title'], 'title_zh': item.get('title_zh') or item['title'],
+            'performer': item.get('performer', ''), 'duration_s': round(dur),
+            'file': 'audio/%s.m4a' % tid, 'bytes': os.path.getsize(dest),
+            'licence': item.get('licence', ''), 'attribution': item.get('attribution', ''),
+            'page_url': item.get('page_url', ''),
+        })
+        print('  ok', tid, round(dur), 's')
+    json.dump(out, open(os.path.join(ROOT, 'data', 'catalog.json'), 'w'), ensure_ascii=False, indent=1)
+    credits(out)
+
+def credits(out):
+    rows = '\n'.join(
+        '<li><b>%s</b> · %s<br><span>%s · %s · <a href="%s">出处</a>%s</span></li>' % (
+            html.escape(t['title_zh']), html.escape(t['composer_zh']), html.escape(t['performer'] or '演奏者不详'),
+            html.escape(t['licence']), html.escape(t['page_url']),
+            (' · ' + html.escape(t['attribution'])) if t['attribution'] else '')
+        for t in out)
+    page = '''<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>出处与授权 · 静听</title><link rel="stylesheet" href="styles.css">
+<style>.credits{list-style:none;padding:0}.credits li{background:var(--card);border-radius:14px;padding:12px;margin:0 0 8px}.credits span{color:var(--soft);font-size:13px}</style>
+</head><body><header class="top"><h1 class="name">出处与授权</h1>
+<p class="line">这里的每一段录音都属于公有领域或者可以自由使用，下面一一列出演奏者、授权与原始出处。<a href="./">回到静听</a></p></header>
+<ol class="credits">
+%s
+</ol></body></html>
+''' % rows
+    open(os.path.join(ROOT, 'credits.html'), 'w').write(page)
+
+if __name__ == '__main__':
+    main(sys.argv[1])

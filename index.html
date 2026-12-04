@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>静听</title>
+  <meta name="description" content="舒缓宁静的古典乐，可离线收听。">
+  <meta name="theme-color" content="#f4f1ea" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#10172a" media="(prefers-color-scheme: dark)">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="top">
+    <h1 class="name">静听</h1>
+    <p class="line">舒缓宁静的古典乐，让注意力慢慢回来。</p>
+  </header>
+
+  <nav class="moods" role="tablist" aria-label="分栏"></nav>
+
+  <section class="mood-head">
+    <p class="mood-line" id="moodLine"></p>
+    <button class="save" id="saveMood" type="button"></button>
+  </section>
+
+  <ol class="tracks" id="tracks"></ol>
+
+  <footer class="foot">
+    <p>录音均为公有领域或自由授权，<a href="credits.html">出处与授权</a>。</p>
+  </footer>
+
+  <div class="player" id="player" hidden>
+    <div class="now">
+      <div class="now-title" id="nowTitle"></div>
+      <div class="now-sub" id="nowSub"></div>
+    </div>
+    <div class="bar">
+      <span class="time" id="timeNow">0:00</span>
+      <input class="seek" id="seek" type="range" min="0" max="1000" value="0" aria-label="进度">
+      <span class="time" id="timeAll">0:00</span>
+    </div>
+    <div class="controls">
+      <button type="button" id="loop" class="small" aria-label="循环方式"></button>
+      <button type="button" id="prev" aria-label="上一首">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 6h2v12H7zM10.5 12 18 6v12z"/></svg>
+      </button>
+      <button type="button" id="play" class="big" aria-label="播放">
+        <svg viewBox="0 0 24 24" aria-hidden="true" class="i-play"><path d="M8 5v14l11-7z"/></svg>
+        <svg viewBox="0 0 24 24" aria-hidden="true" class="i-pause"><path d="M7 5h4v14H7zM13 5h4v14h-4z"/></svg>
+      </button>
+      <button type="button" id="next" aria-label="下一首">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6h2v12h-2zM6 6l7.5 6L6 18z"/></svg>
+      </button>
+      <button type="button" id="sleep" class="small" aria-label="定时关闭"></button>
+    </div>
+  </div>
+
+  <audio id="audio" preload="metadata"></audio>
+  <script src="app.js"></script>
+</body>
+</html>

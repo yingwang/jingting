@@ -1,0 +1,96 @@
+:root {
+  --bg: #f4f1ea;
+  --card: #fbfaf6;
+  --ink: #1f2933;
+  --soft: #6b7480;
+  --line: #e2ddd2;
+  --accent: #3a6ea5;
+  --accent-soft: #dfe8f2;
+  --bar: rgba(251, 250, 246, 0.96);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #10172a;
+    --card: #172036;
+    --ink: #e8ebf2;
+    --soft: #9aa4b8;
+    --line: #253049;
+    --accent: #8fb4e0;
+    --accent-soft: #22314d;
+    --bar: rgba(23, 32, 54, 0.97);
+  }
+}
+
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0 auto;
+  max-width: 680px;
+  padding: 0 16px calc(170px + env(safe-area-inset-bottom));
+  background: var(--bg);
+  color: var(--ink);
+  font: 16px/1.55 -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Segoe UI", sans-serif;
+}
+button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+a { color: var(--accent); }
+
+.top { padding: calc(28px + env(safe-area-inset-top)) 0 8px; }
+.name { margin: 0; font-size: 30px; font-weight: 600; letter-spacing: 0.08em; }
+.line { margin: 4px 0 0; color: var(--soft); font-size: 15px; }
+
+.moods { display: flex; gap: 8px; margin: 18px 0 10px; overflow-x: auto; scrollbar-width: none; }
+.moods::-webkit-scrollbar { display: none; }
+.mood {
+  flex: none; padding: 7px 16px; border-radius: 999px;
+  background: var(--card); border: 1px solid var(--line); color: var(--soft);
+}
+.mood[aria-selected="true"] { background: var(--accent); border-color: var(--accent); color: var(--bg); }
+
+.mood-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 6px 0 12px; }
+.mood-line { margin: 0; color: var(--soft); font-size: 14px; }
+.save {
+  flex: none; padding: 6px 12px; border-radius: 10px; font-size: 14px;
+  background: var(--accent-soft); color: var(--accent);
+}
+.save[disabled] { opacity: 0.6; cursor: default; }
+
+.tracks { list-style: none; margin: 0; padding: 0; }
+.track {
+  display: flex; align-items: center; gap: 12px; width: 100%; text-align: left;
+  padding: 12px 12px; margin: 0 0 8px; border-radius: 14px; background: var(--card);
+  border: 1px solid transparent;
+}
+.track.on { border-color: var(--accent); }
+.track .n { width: 22px; color: var(--soft); font-variant-numeric: tabular-nums; font-size: 14px; text-align: right; flex: none; }
+.track .t { flex: 1; min-width: 0; }
+.track .title { display: block; font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.track .sub { display: block; color: var(--soft); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.track .d { color: var(--soft); font-size: 13px; font-variant-numeric: tabular-nums; flex: none; }
+.track .kept { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); flex: none; opacity: 0; }
+.track.saved .kept { opacity: 1; }
+
+.foot { color: var(--soft); font-size: 13px; padding: 16px 0; }
+
+.player {
+  position: fixed; left: 0; right: 0; bottom: 0;
+  padding: 12px 16px calc(12px + env(safe-area-inset-bottom));
+  background: var(--bar); border-top: 1px solid var(--line);
+  backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+}
+.player > * { max-width: 648px; margin-left: auto; margin-right: auto; }
+.now-title { font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.now-sub { font-size: 13px; color: var(--soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bar { display: flex; align-items: center; gap: 10px; margin: 8px auto 4px; }
+.time { font-size: 12px; color: var(--soft); font-variant-numeric: tabular-nums; width: 40px; flex: none; }
+.time:last-child { text-align: right; }
+.seek { flex: 1; accent-color: var(--accent); }
+.controls { display: flex; align-items: center; justify-content: space-between; }
+.controls button { width: 48px; height: 48px; border-radius: 50%; display: grid; place-items: center; }
+.controls svg { width: 26px; height: 26px; fill: var(--ink); }
+.controls .big { width: 58px; height: 58px; background: var(--accent); }
+.controls .big svg { fill: var(--bg); width: 30px; height: 30px; }
+.controls .small { width: auto; min-width: 64px; padding: 0 10px; border-radius: 12px; font-size: 13px; color: var(--soft); }
+.controls .small.on { color: var(--accent); }
+.i-pause { display: none; }
+.playing .i-play { display: none; }
+.playing .i-pause { display: block; }
