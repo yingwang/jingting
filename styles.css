@@ -39,9 +39,9 @@ a { color: var(--accent); }
 .line { margin: 4px 0 0; color: var(--soft); font-size: 15px; }
 /* The cast button, level with the name; the same size and ink as the player's buttons. It shows itself only
    when there is a speaker to cast to. */
-google-cast-launcher {
+.top .cast {
   position: absolute; top: calc(27px + env(safe-area-inset-top)); right: -11px;
-  display: block; width: 48px; height: 48px; padding: 11px; line-height: 0; cursor: pointer;
+  display: block; width: 48px; height: 48px; padding: 11px; border-radius: 50%; line-height: 0;
   --disconnected-color: var(--ink); --connected-color: var(--accent);
 }
 
