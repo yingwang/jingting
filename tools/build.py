@@ -6,7 +6,9 @@
 Each recording is fetched once into .cache/src (kept out of the site), one at a time and a second
 apart, from the source the catalogue names; archive.org's own MP3 copy of a FLAC is taken where
 there is one, to fetch a fifth as much. Each becomes audio/<id>.m4a, AAC at 96 kb/s, its loudness
-brought to one level so no piece is suddenly louder than the one before.
+brought to one level so no piece is suddenly louder than the one before. A piece whose audio file is already
+there is neither fetched nor converted again. Entries marked "excluded" (looked at and not taken) are passed over.
+Each piece's short introduction, intro_zh, is taken from the catalogue given, or else kept from the site's own.
 """
 import html, json, os, shutil, subprocess, sys, time, urllib.parse, urllib.request
 
@@ -38,6 +40,8 @@ COMPOSERS_ZH = {
     'Johann Sebastian Bach, arr. Alexander Siloti': '巴赫（西洛季改编）', 'Muzio Clementi': '克莱门蒂',
     'Tomaso Albinoni': '阿尔比诺尼',
     'Tárrega': '塔雷加', 'Francisco Tárrega': '塔雷加', 'Sor': '索尔', 'Fernando Sor': '索尔',
+    'Danzi': '丹齐', 'Franz Danzi': '丹齐', 'Mussorgsky': '穆索尔斯基', 'Modest Mussorgsky': '穆索尔斯基',
+    'Rachmaninoff': '拉赫玛尼诺夫', 'Sergei Rachmaninoff': '拉赫玛尼诺夫',
 }
 
 def get(url, path):
@@ -67,7 +71,11 @@ def smaller_copy(item):
     return url
 
 def main(chosen):
-    items = json.load(open(chosen))
+    items = [t for t in json.load(open(chosen)) if not t.get('excluded')]
+    try:
+        before = {t['id']: t for t in json.load(open(os.path.join(ROOT, 'data', 'catalog.json')))}
+    except (OSError, ValueError):
+        before = {}
     os.makedirs(SRC, exist_ok=True)
     os.makedirs(os.path.join(ROOT, 'audio'), exist_ok=True)
     out = []
@@ -100,6 +108,7 @@ def main(chosen):
             'file': 'audio/%s.m4a' % tid, 'bytes': os.path.getsize(dest),
             'licence': item.get('licence', ''), 'attribution': item.get('attribution', ''),
             'page_url': item.get('page_url', ''),
+            'intro_zh': item.get('intro_zh') or before.get(tid, {}).get('intro_zh', ''),
         })
         print('  ok', tid, round(dur), 's')
     json.dump(out, open(os.path.join(ROOT, 'data', 'catalog.json'), 'w'), ensure_ascii=False, indent=1)

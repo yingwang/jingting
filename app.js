@@ -167,6 +167,14 @@ function showNow() {
   $('player').hidden = false;
   $('nowTitle').textContent = current.title_zh;
   $('nowSub').textContent = current.composer_zh + ' · ' + current.performer;
+  // The introduction shows one line until pressed; a new piece starts folded again.
+  const intro = $('nowIntro');
+  if (intro.dataset.id !== current.id) {
+    intro.dataset.id = current.id;
+    intro.textContent = current.intro_zh || '';
+    intro.hidden = !current.intro_zh;
+    intro.setAttribute('aria-expanded', 'false');
+  }
   if ('mediaSession' in navigator) {
     navigator.mediaSession.metadata = new MediaMetadata({
       title: current.title_zh,
@@ -225,6 +233,10 @@ $('prev').onclick = () => {
   if (audio.currentTime > 5) audio.currentTime = 0; else step(-1);
 };
 $('next').onclick = () => step(1);
+$('nowIntro').onclick = (e) => {
+  const b = e.currentTarget;
+  b.setAttribute('aria-expanded', String(b.getAttribute('aria-expanded') !== 'true'));
+};
 
 function showLoop() { $('loop').textContent = LOOPS.find((l) => l.key === loop).label; }
 $('loop').onclick = () => {
