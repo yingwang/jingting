@@ -22,6 +22,7 @@ self.addEventListener('fetch', (e) => {
   const req = e.request;
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
+  // Other sites (the cast library from gstatic) are left to the browser: neither answered from here nor kept.
   if (url.origin !== location.origin) return;
   if (url.pathname.includes('/audio/')) { e.respondWith(audio(req)); return; }
   // The page: the latest when there is a connection, the kept copy when there is none.

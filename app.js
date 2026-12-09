@@ -26,6 +26,28 @@ let sleepAt = 0;              // when the music stops by itself, ms since epoch;
 let sleepIndex = 0;
 let saving = false;
 
+// Casting to a Chromecast, or a Google speaker or display. While a speaker is connected (remote.on) every control on
+// the page is sent to it and the phone stays silent; remote.at is where the speaker is, or was when it last said.
+const CAST_SDK = 'https://www.gstatic.com/cv/js/sender/v1/cast_sender.js?loadCastFramework=1';
+const remote = {
+  on: false,
+  session: null,      // the connection to the speaker (cast.framework.CastSession)
+  at: null,           // { id, time }
+  dur: 0,
+  playing: false,
+  loading: false,     // a queue was sent and not yet answered: until it is, the speaker still reports the piece before
+  seekTo: null,       // a seek was sent and not yet answered: the bar keeps to it rather than jump back
+  seenId: null,       // the piece the speaker last reported, to notice when it goes on to the next by itself
+  topId: -1,          // the newest media session seen; an older one still listed has ended without saying so
+  dragging: false,
+  fadeFrom: null,     // the speaker's stream volume before the sleep timer began to lower it, to be put back
+  sent: null,
+  noFade: false,
+  shown: null,
+  timer: 0,
+  watched: new WeakSet(),
+};
+
 function keep(name, value) {
   try {
     if (value === undefined) return localStorage.getItem('jt.' + name);
@@ -128,8 +150,8 @@ async function saveMood() {
 function play(t) {
   current = t;
   keep('track', t.id);
-  audio.src = t.file;
-  audio.play().catch(() => {});
+  if (remote.on) castLoad(t, 0);
+  else { audio.src = t.file; audio.play().catch(() => {}); }
   showNow();
   renderTracks();
 }
@@ -168,22 +190,33 @@ audio.addEventListener('ended', () => {
   }
   step(1);
 });
-audio.addEventListener('play', () => $('player').classList.add('playing'));
-audio.addEventListener('pause', () => $('player').classList.remove('playing'));
+audio.addEventListener('play', () => {
+  if (remote.on) { audio.pause(); return; }   // while casting the phone never plays
+  $('player').classList.add('playing');
+});
+audio.addEventListener('pause', () => { if (!remote.on) $('player').classList.remove('playing'); });
 audio.addEventListener('timeupdate', () => {
+  if (remote.on) return;
   $('timeNow').textContent = clock(audio.currentTime);
   $('timeAll').textContent = clock(audio.duration || (current && current.duration_s));
   if (audio.duration) $('seek').value = String(Math.round(1000 * audio.currentTime / audio.duration));
   sleepTick();
 });
 $('seek').addEventListener('input', (e) => {
+  if (remote.on) { castDrag(Number(e.target.value) / 1000); return; }
   if (audio.duration) audio.currentTime = audio.duration * Number(e.target.value) / 1000;
 });
+// While casting, a seek is sent once, when the thumb is let go.
+$('seek').addEventListener('change', (e) => { if (remote.on) castSeek(remote.dur * Number(e.target.value) / 1000); });
 $('play').onclick = () => {
   if (!current) { const first = inMood()[0]; if (first) play(first); return; }
+  if (remote.on) { if (remote.playing) castPause(); else castPlay(); return; }
   if (audio.paused) audio.play(); else audio.pause();
 };
-$('prev').onclick = () => { if (audio.currentTime > 5) audio.currentTime = 0; else step(-1); };
+$('prev').onclick = () => {
+  if (remote.on) { if (castTime() > 5) castSeek(0); else step(-1); return; }
+  if (audio.currentTime > 5) audio.currentTime = 0; else step(-1);
+};
 $('next').onclick = () => step(1);
 
 function showLoop() { $('loop').textContent = LOOPS.find((l) => l.key === loop).label; }
@@ -192,6 +225,7 @@ $('loop').onclick = () => {
   loop = LOOPS[(i + 1) % LOOPS.length].key;
   keep('loop', loop);
   showLoop();
+  if (remote.on) castRepeat();
 };
 
 // The sleep timer: 15, 30, 45 or 60 minutes, or to the end of this piece; the last seconds fade out.
@@ -206,6 +240,7 @@ $('sleep').onclick = () => {
   sleepIndex = (sleepIndex + 1) % (SLEEPS.length + 1);
   sleepAt = sleepIndex > 0 && sleepIndex < SLEEPS.length ? Date.now() + SLEEPS[sleepIndex] * 60000 : 0;
   audio.volume = 1;
+  if (remote.on) castUnfade();
   showSleep();
 };
 function sleepTick() {
@@ -216,19 +251,288 @@ function sleepTick() {
   showSleep();
 }
 function stopSleep() {
-  audio.pause();
-  audio.volume = 1;
-  sleepAt = 0;
+  sleepAt = 0;          // cleared first: pausing the speaker looks at the timer again
   sleepIndex = 0;
+  if (remote.on) castPause(); else audio.pause();
+  audio.volume = 1;
   showSleep();
 }
 setInterval(() => { if (sleepAt && audio.paused) showSleep(); }, 30000);
 
 if ('mediaSession' in navigator) {
-  navigator.mediaSession.setActionHandler('play', () => audio.play());
-  navigator.mediaSession.setActionHandler('pause', () => audio.pause());
+  navigator.mediaSession.setActionHandler('play', () => (remote.on ? castPlay() : audio.play()));
+  navigator.mediaSession.setActionHandler('pause', () => (remote.on ? castPause() : audio.pause()));
   navigator.mediaSession.setActionHandler('previoustrack', () => step(-1));
   navigator.mediaSession.setActionHandler('nexttrack', () => step(1));
+}
+
+// --- Casting ---------------------------------------------------------------------------------------------------
+// Chrome's sender library is fetched from gstatic only in Chrome, only over https (or on this computer), and only
+// with a connection; when offline it is tried once the connection comes back. Anywhere else, or if it fails to load,
+// nothing about casting appears and the player works as before. The cast button is made only once the library is
+// there: it notes its own display when first shown and hides itself while no speaker is found, so it cannot be put
+// on the page beforehand as hidden.
+function castLoadSdk() {
+  const ua = navigator.userAgent;
+  if (!/Chrome\/\d/.test(ua) || /Edg\/|OPR\/|SamsungBrowser\/|; wv\)/.test(ua) || !window.isSecureContext) return;
+  if (!navigator.onLine) { window.addEventListener('online', castLoadSdk, { once: true }); return; }
+  window.__onGCastApiAvailable = (ok) => { if (ok) castReady(); };
+  const s = document.createElement('script');
+  s.src = CAST_SDK;
+  s.async = true;
+  document.head.appendChild(s);
+}
+
+function castReady() {
+  // The loader answers true once both its halves have been tried, even when one of them failed, so look for both.
+  if (!(window.cast && window.cast.framework && window.chrome && chrome.cast && chrome.cast.media)) return;
+  const fw = window.cast.framework;
+  try {
+    const context = fw.CastContext.getInstance();
+    context.addEventListener(fw.CastContextEventType.SESSION_STATE_CHANGED, (e) => {
+      const S = fw.SessionState;
+      if (e.sessionState === S.SESSION_STARTED || e.sessionState === S.SESSION_RESUMED) castBegin(e.session, e.sessionState === S.SESSION_RESUMED);
+      else if (e.sessionState === S.SESSION_ENDED) castEnd();
+    });
+    // ORIGIN_SCOPED: after a reload, or in another tab of this site, the page joins the speaker already playing.
+    context.setOptions({
+      receiverApplicationId: chrome.cast.media.DEFAULT_MEDIA_RECEIVER_APP_ID,
+      autoJoinPolicy: chrome.cast.AutoJoinPolicy.ORIGIN_SCOPED,
+    });
+    const button = document.createElement('google-cast-launcher');
+    button.setAttribute('aria-label', '投放');
+    document.querySelector('.top').appendChild(button);
+  } catch (e) { /* not the library expected: casting stays out */ }
+}
+
+// Connected. If the phone was playing, it stops and the speaker takes over the column from this piece and this
+// moment. If it was paused, nothing is sent until play is pressed. Joining a speaker already playing from this site
+// (after a reload, say), the page follows the speaker instead.
+function castBegin(session, resumed) {
+  if (remote.on) return;
+  const wasPlaying = !audio.paused;
+  Object.assign(remote, {
+    on: true, session, loading: false, seekTo: null, seenId: null, topId: -1, dragging: false,
+    fadeFrom: null, sent: null, noFade: false, shown: null, playing: false,
+    at: current ? { id: current.id, time: audio.currentTime || 0 } : null,
+  });
+  audio.pause();
+  audio.volume = 1;
+  try { session.getSessionObj().addMediaListener((m) => { castWatch(m); castSync(); }); } catch (e) {}
+  if (!resumed && wasPlaying && current) castLoad(current, remote.at.time);
+  remote.timer = setInterval(castSync, 500);
+  castSync();
+}
+
+// Disconnected. The phone takes up the piece and the moment where the speaker stopped, paused, so it makes no sound
+// until asked.
+function castEnd() {
+  if (!remote.on) return;
+  remote.on = false;
+  remote.session = null;
+  clearInterval(remote.timer);
+  const at = remote.at;
+  const t = at && tracks.find((x) => x.id === at.id);
+  if (t) {
+    current = t;
+    keep('track', t.id);
+    if (audio.src !== castUrl(t.file)) audio.src = t.file;
+    if (audio.readyState >= 1) audio.currentTime = at.time;
+    else audio.addEventListener('loadedmetadata', () => { audio.currentTime = at.time; }, { once: true });
+    showTime(at.time, remote.dur || t.duration_s);
+  }
+  $('player').classList.remove('playing');
+  if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'none';
+  showNow();
+  renderTracks();
+}
+
+function castUrl(file) { return new URL(file, location.href).href; }
+function castTrack(m) { return m && m.media ? tracks.find((x) => castUrl(x.file) === m.media.contentId) : null; }
+function castTime() { return remote.at ? remote.at.time : 0; }
+
+// The speaker's media session for this connection. Each load starts a new one with a higher id; an older one can
+// stay listed until it reports its end, so only the newest counts, and none once the newest has ended.
+function castMedia() {
+  const s = remote.session && remote.session.getSessionObj();
+  if (!s || !s.media) return null;
+  for (const m of s.media) {
+    castWatch(m);
+    if (m.mediaSessionId > remote.topId) remote.topId = m.mediaSessionId;
+  }
+  return s.media.find((m) => m.mediaSessionId === remote.topId) || null;
+}
+
+function castWatch(m) {
+  if (!m || remote.watched.has(m)) return;
+  remote.watched.add(m);
+  m.addUpdateListener(() => castSync());
+}
+
+// Bring the page into line with the speaker: the piece, playing or not, the bar. Called twice a second while
+// connected, and whenever the speaker reports a change (in a background tab the timer slows; the reports do not).
+function castSync() {
+  if (!remote.on) return;
+  const P = chrome.cast.media.PlayerState;
+  const m = castMedia();
+  const t = castTrack(m);
+  if (!remote.loading) {
+    if (t) {
+      const movedOn = remote.seenId !== null && remote.seenId !== t.id;
+      remote.seenId = t.id;
+      remote.at = { id: t.id, time: remote.seekTo !== null ? remote.seekTo : m.getEstimatedTime() };
+      remote.dur = m.media.duration || t.duration_s;
+      remote.playing = m.playerState === P.PLAYING || m.playerState === P.BUFFERING || m.loadingItemId != null;
+      if (!current || current.id !== t.id) { current = t; keep('track', t.id); showNow(); renderTracks(); }
+      // The speaker went on to the next piece by itself: with "to the end of this piece" it should have stopped.
+      if (movedOn && sleepIndex === SLEEPS.length) stopSleep();
+    } else {
+      remote.playing = false;   // nothing loaded, the column played to its end, or not from this site
+      remote.dur = current ? current.duration_s : 0;
+    }
+  }
+  castSleep(m);
+  $('player').classList.toggle('playing', remote.playing);
+  if (!remote.dragging) showTime(castTime(), remote.dur);
+  if ('mediaSession' in navigator && remote.shown !== remote.playing) {
+    remote.shown = remote.playing;
+    navigator.mediaSession.playbackState = remote.playing ? 'playing' : 'paused';
+  }
+}
+
+function showTime(time, dur) {
+  $('timeNow').textContent = clock(time);
+  $('timeAll').textContent = clock(dur);
+  if (dur) $('seek').value = String(Math.round(1000 * time / dur));
+}
+
+// Give the speaker the whole column as a queue, from this piece at this moment; the loop setting becomes the
+// queue's repeat. The start is the request's currentTime, which holds once: a QueueItem's startTime would hold
+// every time the queue came round to that piece again.
+function castLoad(t, from) {
+  const here = tracks.filter((x) => x.mood === t.mood);
+  const art = [new chrome.cast.Image(castUrl('icons/icon-512.png'))];
+  const album = '静听 · ' + MOODS.find((m) => m.key === t.mood).name;
+  const items = here.map((x, i) => {
+    const meta = new chrome.cast.media.MusicTrackMediaMetadata();
+    meta.title = x.title_zh;
+    meta.composer = x.composer_zh;
+    meta.artist = x.performer;
+    meta.albumName = album;
+    meta.trackNumber = i + 1;
+    meta.images = art;
+    const info = new chrome.cast.media.MediaInfo(castUrl(x.file), 'audio/mp4');
+    info.metadata = meta;
+    return new chrome.cast.media.QueueItem(info);
+  });
+  const request = new chrome.cast.media.QueueLoadRequest(items);
+  request.startIndex = here.indexOf(t);
+  request.repeatMode = castRepeatMode();
+  if (from > 0) request.currentTime = from;
+  Object.assign(remote, { loading: true, seekTo: null, seenId: null, playing: true, at: { id: t.id, time: from }, dur: t.duration_s });
+  const done = (m) => {
+    remote.loading = false;
+    castWatch(m);
+    // Should a speaker not take the start from the request, it is sent as a seek.
+    if (from > 3 && m && m.currentTime < 1) castSeek(from);
+    castSync();
+  };
+  const failed = () => { remote.loading = false; remote.playing = false; castSync(); };
+  try { remote.session.getSessionObj().queueLoad(request, done, failed); } catch (e) { failed(); return; }
+  castSync();
+}
+
+function castRepeatMode() {
+  const R = chrome.cast.media.RepeatMode;
+  return loop === 'list' ? R.ALL : loop === 'one' ? R.SINGLE : R.OFF;
+}
+
+function castRepeat() {
+  const m = castMedia();
+  if (castTrack(m)) m.queueSetRepeatMode(castRepeatMode(), () => {}, () => {});
+}
+
+// Play: carry on if the speaker holds a piece from here; otherwise (nothing sent yet, or the column played out)
+// send the column again from where the bar is.
+function castPlay() {
+  const m = castMedia();
+  if (castTrack(m) && m.playerState !== chrome.cast.media.PlayerState.IDLE) {
+    remote.playing = true;
+    m.play(new chrome.cast.media.PlayRequest(), () => {}, () => {});
+    castSync();
+    return;
+  }
+  const t = current || inMood()[0];
+  if (!t) return;
+  const at = remote.at;
+  current = t;
+  castLoad(t, at && at.id === t.id && at.time < t.duration_s - 2 ? at.time : 0);
+  showNow();
+  renderTracks();
+}
+
+// Pause, and put back the volume if the sleep timer had lowered it (only after the pause, so there is no swell).
+function castPause() {
+  const m = castMedia();
+  remote.playing = false;
+  if (!castTrack(m)) { castUnfade(null); castSync(); return; }
+  const back = () => castUnfade(m);
+  m.pause(new chrome.cast.media.PauseRequest(), back, back);
+  castSync();
+}
+
+function castDrag(part) {
+  remote.dragging = true;
+  $('timeNow').textContent = clock(remote.dur * part);
+}
+
+function castSeek(time) {
+  remote.dragging = false;
+  if (current) remote.at = { id: current.id, time };
+  const m = castMedia();
+  if (castTrack(m) && m.playerState !== chrome.cast.media.PlayerState.IDLE) {
+    const request = new chrome.cast.media.SeekRequest();
+    request.currentTime = time;
+    remote.seekTo = time;
+    const done = () => { remote.seekTo = null; castSync(); };
+    m.seek(request, done, done);
+  }
+  castSync();
+}
+
+// The sleep timer while casting. The page's clock decides, as it does on the phone, and the speaker is told to
+// pause. In the last 20 seconds its stream volume (that of this music only, not the speaker's own setting) is
+// lowered a step each half second, then put back after the pause; a speaker that cannot set it just pauses at the
+// time. "To the end of this piece" pauses in the last half second of it.
+function castSleep(m) {
+  if (sleepIndex === SLEEPS.length) {
+    if (remote.playing && castTrack(m) && remote.dur && remote.dur - castTime() <= 0.6) stopSleep();
+    return;
+  }
+  if (!sleepAt) return;
+  const left = (sleepAt - Date.now()) / 1000;
+  if (left <= 0) { stopSleep(); return; }
+  if (left < FADE_S && remote.playing && castTrack(m)) castFade(m, left / FADE_S);
+  else if (left >= FADE_S) castUnfade();
+  showSleep();
+}
+
+function castFade(m, part) {
+  if (remote.noFade || !m.supportsCommand(chrome.cast.media.MediaCommand.STREAM_VOLUME)) return;
+  if (remote.fadeFrom === null) remote.fadeFrom = m.volume && m.volume.level != null ? m.volume.level : 1;
+  const level = Math.round(remote.fadeFrom * part * 50) / 50;
+  if (level === remote.sent) return;
+  remote.sent = level;
+  m.setVolume(new chrome.cast.media.VolumeRequest(new chrome.cast.Volume(level)), () => {}, () => { remote.noFade = true; });
+}
+
+function castUnfade(m) {
+  if (remote.fadeFrom === null) return;
+  const level = remote.fadeFrom;
+  remote.fadeFrom = null;
+  remote.sent = null;
+  m = m || castMedia();
+  if (castTrack(m)) m.setVolume(new chrome.cast.media.VolumeRequest(new chrome.cast.Volume(level)), () => {}, () => {});
 }
 
 $('saveMood').onclick = saveMood;
@@ -248,6 +552,7 @@ async function start() {
   const last = tracks.find((t) => t.id === keep('track'));
   if (last) { current = last; audio.src = last.file; showNow(); }
   renderTracks();
+  castLoadSdk();
 }
 start();
 

@@ -34,9 +34,16 @@ body {
 button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
 a { color: var(--accent); }
 
-.top { padding: calc(28px + env(safe-area-inset-top)) 0 8px; }
+.top { position: relative; padding: calc(28px + env(safe-area-inset-top)) 0 8px; }
 .name { margin: 0; font-size: 30px; font-weight: 600; letter-spacing: 0.08em; }
 .line { margin: 4px 0 0; color: var(--soft); font-size: 15px; }
+/* The cast button, level with the name; the same size and ink as the player's buttons. It shows itself only
+   when there is a speaker to cast to. */
+google-cast-launcher {
+  position: absolute; top: calc(27px + env(safe-area-inset-top)); right: -11px;
+  display: block; width: 48px; height: 48px; padding: 11px; line-height: 0; cursor: pointer;
+  --disconnected-color: var(--ink); --connected-color: var(--accent);
+}
 
 .moods { display: flex; gap: 8px; margin: 18px 0 10px; overflow-x: auto; scrollbar-width: none; }
 .moods::-webkit-scrollbar { display: none; }
