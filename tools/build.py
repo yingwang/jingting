@@ -10,7 +10,7 @@ brought to one level so no piece is suddenly louder than the one before. A piece
 there is neither fetched nor converted again. Entries marked "excluded" (looked at and not taken) are passed over.
 Each piece's short introduction, intro_zh, is taken from the catalogue given, or else kept from the site's own.
 """
-import html, json, os, shutil, subprocess, sys, time, urllib.parse, urllib.request
+import html, json, os, re, shutil, subprocess, sys, time, urllib.parse, urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, '.cache', 'src')
@@ -41,8 +41,15 @@ COMPOSERS_ZH = {
     'Tomaso Albinoni': '阿尔比诺尼',
     'Tárrega': '塔雷加', 'Francisco Tárrega': '塔雷加', 'Sor': '索尔', 'Fernando Sor': '索尔',
     'Danzi': '丹齐', 'Franz Danzi': '丹齐', 'Mussorgsky': '穆索尔斯基', 'Modest Mussorgsky': '穆索尔斯基',
+    'Modest Mussorgsky, orch. Maurice Ravel': '穆索尔斯基（拉威尔配器）',
     'Rachmaninoff': '拉赫玛尼诺夫', 'Sergei Rachmaninoff': '拉赫玛尼诺夫',
 }
+
+def licence_url(licence):
+    """The Creative Commons deed for an attribution licence ("CC BY 3.0", "CC BY-SA 4.0"), which the credit
+    must link to; None for anything else."""
+    m = re.fullmatch(r'CC (BY|BY-SA) (\d\.\d)', licence.strip())
+    return m and 'https://creativecommons.org/licenses/%s/%s/' % (m.group(1).lower(), m.group(2))
 
 def get(url, path):
     req = urllib.request.Request(url, headers=UA)
@@ -115,10 +122,13 @@ def main(chosen):
     credits(out)
 
 def credits(out):
+    def licence(t):
+        url = licence_url(t['licence'])
+        return ('<a href="%s">%s</a>' % (html.escape(url), html.escape(t['licence']))) if url else html.escape(t['licence'])
     rows = '\n'.join(
         '<li><b>%s</b> · %s<br><span>%s · %s · <a href="%s">出处</a>%s</span></li>' % (
             html.escape(t['title_zh']), html.escape(t['composer_zh']), html.escape(t['performer'] or '演奏者不详'),
-            html.escape(t['licence']), html.escape(t['page_url']),
+            licence(t), html.escape(t['page_url']),
             (' · ' + html.escape(t['attribution'])) if t['attribution'] else '')
         for t in out)
     page = '''<!doctype html>

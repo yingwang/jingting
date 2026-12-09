@@ -237,6 +237,13 @@ $('nowIntro').onclick = (e) => {
   const b = e.currentTarget;
   b.setAttribute('aria-expanded', String(b.getAttribute('aria-expanded') !== 'true'));
 };
+// The player grows when its introduction is opened; keep the end of the page, with the credits link, clear of it.
+if ('ResizeObserver' in window) {
+  new ResizeObserver(() => {
+    const p = $('player');
+    document.body.style.paddingBottom = p.hidden ? '' : Math.ceil(p.getBoundingClientRect().height) + 12 + 'px';
+  }).observe($('player'));
+}
 
 function showLoop() { $('loop').textContent = LOOPS.find((l) => l.key === loop).label; }
 $('loop').onclick = () => {
