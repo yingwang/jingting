@@ -624,22 +624,6 @@
   "intro_zh": "这首奏鸣曲1801年完成，次年题献给学生朱丽叶塔·圭恰迪伯爵小姐。“月光”之名来自诗人雷尔施塔布把第一乐章比作湖上月色。整个乐章最响也只到弱，三连音从头到尾不停。"
  },
  {
-  "id": "vivaldi-autumn-adagio",
-  "mood": "sleep",
-  "composer": "Antonio Vivaldi",
-  "composer_zh": "维瓦尔第",
-  "title": "The Four Seasons, 'Autumn' RV 293: II. Adagio molto",
-  "title_zh": "《四季》之“秋” RV 293：第二乐章 极慢的柔板",
-  "performer": "The Modena Chamber Orchestra",
-  "duration_s": 201,
-  "file": "audio/vivaldi-autumn-adagio.m4a",
-  "bytes": 2445378,
-  "licence": "Public Domain Mark 1.0",
-  "attribution": "",
-  "page_url": "https://commons.wikimedia.org/wiki/File:The_Modena_Chamber_Orchestra_-_Vivaldi%27s_Autumn,_RV_293_-_II._Adagio_molto.ogg",
-  "intro_zh": "《四季》1725年在阿姆斯特丹出版，每首协奏曲都配一首十四行诗，可能出自维瓦尔第本人。“秋”的慢乐章题为“酣睡的醉汉”，写丰收庆典过后村民沉沉睡去，长和弦缓慢而轻。"
- },
- {
   "id": "bach-siloti-prelude-bminor",
   "mood": "sleep",
   "composer": "Johann Sebastian Bach, arr. Alexander Siloti",
@@ -702,22 +686,6 @@
   "attribution": "Clair de lune, performed by Laurens Goedhart (2011), CC BY 3.0, via Wikimedia Commons",
   "page_url": "https://commons.wikimedia.org/wiki/File:Clair_de_lune_(Claude_Debussy)_Suite_bergamasque.ogg",
   "intro_zh": "德彪西大约1890年开始写《贝加莫组曲》，1905年出版前又大幅修改。“月光”原名《感伤的散步》，两个名字都出自魏尔伦的诗。和声柔软，中段的分解和弦像水面泛光。"
- },
- {
-  "id": "romance-anonimo-guitar",
-  "mood": "unwind",
-  "composer": "Anonymous (attr. Antonio Rubira)",
-  "composer_zh": "佚名",
-  "title": "Romance Anónimo (Spanish Romance), solo guitar",
-  "title_zh": "爱的罗曼史（无名氏浪漫曲），古典吉他独奏",
-  "performer": "Jim Greeninger",
-  "duration_s": 167,
-  "file": "audio/romance-anonimo-guitar.m4a",
-  "bytes": 2038646,
-  "licence": "CC0 1.0",
-  "attribution": "",
-  "page_url": "https://commons.wikimedia.org/wiki/File:Romance_An%C3%B3nimo_(Jeux_interdits).ogg",
-  "intro_zh": "这首吉他曲作者不详，早期刊本署名西班牙吉他手安东尼奥·鲁维拉。1952年法国电影《禁忌的游戏》用它作配乐，从此传遍世界。前段在小调上，中段转入大调。"
  },
  {
   "id": "bach-italian-concerto-andante",
@@ -992,38 +960,6 @@
   "intro_zh": "1874年穆索尔斯基为悼念画家朋友哈特曼写下钢琴组曲《图画展览会》。据斯塔索夫说，《古堡》画的是城堡前一位游吟诗人在歌唱；这里是拉威尔1922年的管弦乐版，歌由中音萨克斯管吹出。"
  },
  {
-  "id": "brahms-double-concerto-andante",
-  "mood": "unwind",
-  "composer": "Johannes Brahms",
-  "composer_zh": "勃拉姆斯",
-  "title": "Double Concerto for Violin and Cello in A minor, Op. 102: II. Andante",
-  "title_zh": "a小调小提琴与大提琴双重协奏曲 Op.102：第二乐章 行板",
-  "performer": "Unknown performers (Musopen upload)",
-  "duration_s": 467,
-  "file": "audio/brahms-double-concerto-andante.m4a",
-  "bytes": 5683327,
-  "licence": "Public domain (PD-author via Musopen)",
-  "attribution": "Recording: Musopen (musopen.org), via Wikimedia Commons",
-  "page_url": "https://commons.wikimedia.org/wiki/File:Johannes_Brahms_-_concerto_in_a_minor,_op._102_%27double_concerto%27_-_ii._andante.ogg",
-  "intro_zh": "这是勃拉姆斯最后一部管弦乐作品，1887年为小提琴家约阿希姆与大提琴家豪斯曼而写，也借此与因约阿希姆离婚而疏远的老友和好。行板里两件独奏乐器以八度一起唱出主题。"
- },
- {
-  "id": "rachmaninoff-pc2-adagio",
-  "mood": "unwind",
-  "composer": "Sergei Rachmaninoff",
-  "composer_zh": "拉赫玛尼诺夫",
-  "title": "Piano Concerto No. 2 in C minor, Op. 18: II. Adagio sostenuto",
-  "title_zh": "c小调第二钢琴协奏曲 Op.18：第二乐章 持续的柔板",
-  "performer": "Unknown performers (Musopen upload)",
-  "duration_s": 664,
-  "file": "audio/rachmaninoff-pc2-adagio.m4a",
-  "bytes": 8086869,
-  "licence": "Public domain (PD-author via Musopen)",
-  "attribution": "Recording: Musopen (musopen.org), via Wikimedia Commons",
-  "page_url": "https://commons.wikimedia.org/wiki/File:Sergei_Rachmaninoff_-_piano_concerto_no._2_in_c_minor,_op._18_-_ii._adagio_sostenuto.ogg",
-  "intro_zh": "拉赫玛尼诺夫第一交响曲首演失败后消沉数年，1900年接受达尔医生的治疗才重新提笔，这首协奏曲就题献给达尔。慢乐章由长笛先吹出主题，再由单簧管接过长长的独奏。"
- },
- {
   "id": "bach-wtc1-prelude-eflat-minor",
   "mood": "sleep",
   "composer": "Johann Sebastian Bach",
@@ -1278,22 +1214,6 @@
   "attribution": "Brahms, Waltz in A-flat (Op. 39 No. 15), arranged and performed by Mark Bodino (album \"Classical Guitar Works\"), CC BY 3.0, via Jamendo, mirrored on the Internet Archive; converted to AAC with loudness normalised",
   "page_url": "https://archive.org/details/jamendo-170782",
   "intro_zh": "勃拉姆斯1865年写了十六首四手联弹圆舞曲，题献给维也纳乐评家汉斯立克。第十五首降A大调常被单独改编演奏，这里是古典吉他独奏版，短小温柔。"
- },
- {
-  "id": "beethoven-sym6-andante",
-  "mood": "morning",
-  "composer": "Ludwig van Beethoven",
-  "composer_zh": "贝多芬",
-  "title": "Symphony No. 6 in F major, Op. 68 'Pastoral': II. Andante molto mosso (Scene by the brook)",
-  "title_zh": "F大调第六交响曲“田园” Op.68：第二乐章 溪畔小景",
-  "performer": "Unknown orchestra (Musopen upload)",
-  "duration_s": 646,
-  "file": "audio/beethoven-sym6-andante.m4a",
-  "bytes": 7870746,
-  "licence": "Public domain (PD-author via Musopen)",
-  "attribution": "Recording: Musopen (musopen.org), via Wikimedia Commons",
-  "page_url": "https://commons.wikimedia.org/wiki/File:Ludwig_van_Beethoven_-_symphony_no._6_in_f_major_%27pastoral%27,_op._68_-_ii._andante_molto_mosso.ogg",
-  "intro_zh": "贝多芬1808年完成“田园”交响曲，这一乐章题为“溪畔小景”，弦乐模仿流水。结尾处他在乐谱上注明长笛是夜莺、双簧管是鹌鹑、单簧管是布谷鸟。"
  },
  {
   "id": "schumann-kinderszenen-1",
