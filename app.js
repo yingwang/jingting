@@ -28,11 +28,13 @@ let saving = false;
 
 // Casting to a Chromecast, or a Google speaker or display. While a speaker is connected (remote.on) every control on
 // the page is sent to it and the phone stays silent; remote.at is where the speaker is, or was when it last said.
+const SITE_ROOT = 'https://yingwang.github.io/jingting/';
 const CAST_SDK = 'https://www.gstatic.com/cv/js/sender/v1/cast_sender.js?loadCastFramework=1';
 const REPLAN_MS = 1500;
 const remote = {
   on: false,
   session: null,      // the connection to the speaker (cast.framework.CastSession)
+  device: '',         // the connected speaker's friendly name, when reported
   at: null,           // { id, time }
   dur: 0,
   playing: false,
@@ -52,6 +54,17 @@ const remote = {
   shown: null,
   timer: 0,
   watched: new WeakSet(),
+};
+const castUi = {
+  sdk: false,
+  sdkBroken: false,
+  sdkConnecting: false,
+  remoteApi: false,
+  remoteAvail: null,
+  remoteState: 'disconnected',
+  airplayApi: false,
+  airplayAvail: null,
+  airplayOn: false,
 };
 
 function keep(name, value) {
@@ -157,7 +170,7 @@ function play(t) {
   current = t;
   keep('track', t.id);
   if (remote.on) castLoad(t, 0);
-  else { remote.lost = false; audio.src = t.file; audio.play().catch(() => {}); }
+  else { remote.lost = false; audio.preload = 'metadata'; audio.src = castUrl(t.file); audio.play().catch(() => {}); }
   showNow();
   renderTracks();
 }
@@ -166,7 +179,8 @@ function showNow() {
   if (!current) return;
   $('player').hidden = false;
   $('nowTitle').textContent = current.title_zh;
-  $('nowSub').textContent = current.composer_zh + ' · ' + current.performer;
+  const status = castConnected() ? castStatusText() : '';
+  $('nowSub').textContent = current.composer_zh + ' · ' + current.performer + (status ? ' · ' + status : '');
   // The introduction shows one line until pressed; a new piece starts folded again.
   const intro = $('nowIntro');
   if (intro.dataset.id !== current.id) {
@@ -180,7 +194,7 @@ function showNow() {
       title: current.title_zh,
       artist: current.composer_zh,
       album: '静听 · ' + MOODS.find((m) => m.key === current.mood).name,
-      artwork: [{ src: 'icons/icon-512.png', sizes: '512x512', type: 'image/png' }],
+      artwork: [{ src: castUrl('icons/icon-512.png'), sizes: '512x512', type: 'image/png' }],
     });
   }
 }
@@ -287,7 +301,7 @@ function stopSleep() {
   if (remote.on) castPause(); else audio.pause();
   audio.volume = 1;
 }
-setInterval(() => { if (sleepAt && audio.paused) showSleep(); }, 30000);
+setInterval(() => { if (sleepAt && !remote.on) { if (audio.paused) showSleep(); else sleepTick(); } }, 1000);
 
 if ('mediaSession' in navigator) {
   navigator.mediaSession.setActionHandler('play', () => (remote.on ? castPlay() : castRejoin() || audio.play()));
@@ -297,14 +311,156 @@ if ('mediaSession' in navigator) {
 }
 
 // --- Casting ---------------------------------------------------------------------------------------------------
-// Chrome's sender library is fetched from gstatic only in Chrome, only over https (or on this computer), and only
-// with a connection; when offline it is tried once the connection comes back. Anywhere else, or if it fails to load,
-// nothing about casting appears and the player works as before. The cast button is made only once the library is
-// there: it notes its own display when first shown and hides itself while no speaker is found, so it cannot be put
-// on the page beforehand as hidden.
+// Three casting mechanisms share one pair of buttons (in .top and in .player) without interfering:
+// 1. Google Cast Web Sender SDK (cast.framework.CastContext) on desktop Chrome, Chromium, Edge, and Cast-enabled
+//    Chromium browsers, driving the speaker's full column queue, repeat mode, and sleep timer directly.
+// 2. W3C Remote Playback API (audio.remote) as automatic fallback on Android Chrome and mobile PWAs when the Cast
+//    Web Sender SDK is absent or unavailable, routing the <audio> element itself to the remote speaker.
+// 3. Safari AirPlay (webkitShowPlaybackTargetPicker) on iOS and macOS Safari.
+function castConnected() {
+  return remote.on || castUi.remoteState === 'connected' || castUi.airplayOn;
+}
+function castConnecting() {
+  return !castConnected() && (castUi.sdkConnecting || castUi.remoteState === 'connecting');
+}
+function castVisible() {
+  if (castConnected() || castConnecting()) return true;
+  if (castUi.sdk && !castUi.sdkBroken) return true;
+  if (castUi.airplayApi) return true;
+  if (castUi.remoteApi) return castUi.remoteAvail !== false;
+  return false;
+}
+function castStatusText() {
+  if (remote.on) return remote.device ? '正在投放到 ' + remote.device : '正在投放';
+  if (castUi.airplayOn) return '正在隔空播放';
+  if (castUi.remoteState === 'connected') return '正在投放';
+  if (castConnecting()) return '正在连接投放设备';
+  return '';
+}
+function updateCastButtons() {
+  const show = castVisible();
+  const on = castConnected();
+  const busy = castConnecting();
+  const status = castStatusText();
+  const label = on ? status + '，点击管理或断开' : busy ? status : '投放';
+  for (const id of ['castTop', 'castBar']) {
+    const b = $(id);
+    if (!b) continue;
+    b.hidden = !show;
+    b.classList.toggle('on', on);
+    b.classList.toggle('connecting', busy);
+    b.setAttribute('aria-pressed', String(on));
+    b.setAttribute('aria-label', label);
+  }
+}
+
+function prepareAudioForCast() {
+  if (!current) {
+    const first = inMood()[0] || tracks[0];
+    if (!first) return false;
+    current = first;
+    keep('track', first.id);
+    showNow();
+    renderTracks();
+  }
+  audio.preload = 'metadata';
+  const url = castUrl(current.file);
+  if (audio.src !== url) audio.src = url;
+  return true;
+}
+
+function remotePrompt() {
+  if (!castUi.remoteApi || !prepareAudioForCast()) return;
+  audio.remote.prompt().catch(() => {});
+}
+
+function airplayPrompt() {
+  if (!castUi.airplayApi || !prepareAudioForCast()) return;
+  try { audio.webkitShowPlaybackTargetPicker(); } catch (e) {}
+}
+
+function onCastClick() {
+  if (castUi.remoteApi && castUi.remoteState !== 'disconnected') {
+    remotePrompt();
+    return;
+  }
+  if (castUi.sdk && !castUi.sdkBroken) {
+    try {
+      const context = cast.framework.CastContext.getInstance();
+      const wasOn = remote.on;
+      context.requestSession().catch((err) => {
+        const code = err && typeof err === 'object' ? err.code : err;
+        if (code === 'cancel') return;
+        if (wasOn) {
+          try { context.endCurrentSession(true); } catch (e) {}
+          return;
+        }
+        if (code === 'extension_missing') {
+          castUi.sdkBroken = true;
+          updateCastButtons();
+        }
+        if (castUi.remoteApi && (castUi.sdkBroken || castUi.remoteAvail !== false)) remotePrompt();
+      });
+      return;
+    } catch (e) {
+      castUi.sdkBroken = true;
+      updateCastButtons();
+    }
+  }
+  if (castUi.airplayApi) {
+    airplayPrompt();
+    return;
+  }
+  if (castUi.remoteApi) remotePrompt();
+}
+
+function initCast() {
+  try { audio.disableRemotePlayback = false; } catch (e) {}
+  $('castTop').onclick = onCastClick;
+  $('castBar').onclick = onCastClick;
+
+  if ('WebKitPlaybackTargetAvailabilityEvent' in window || typeof audio.webkitShowPlaybackTargetPicker === 'function') {
+    castUi.airplayApi = typeof audio.webkitShowPlaybackTargetPicker === 'function';
+    castUi.airplayOn = !!audio.webkitCurrentPlaybackTargetIsWireless;
+    audio.addEventListener('webkitplaybacktargetavailabilitychanged', (e) => {
+      castUi.airplayAvail = !!(e && e.availability === 'available');
+      updateCastButtons();
+    });
+    audio.addEventListener('webkitcurrentplaybacktargetiswirelesschanged', () => {
+      castUi.airplayOn = !!audio.webkitCurrentPlaybackTargetIsWireless;
+      updateCastButtons();
+      showNow();
+    });
+  }
+
+  if (!castUi.airplayApi && audio.remote && typeof audio.remote.prompt === 'function') {
+    castUi.remoteApi = true;
+    castUi.remoteState = audio.remote.state || 'disconnected';
+    const syncRemote = () => {
+      castUi.remoteState = audio.remote.state || 'disconnected';
+      updateCastButtons();
+      showNow();
+    };
+    audio.remote.addEventListener('connecting', syncRemote);
+    audio.remote.addEventListener('connect', syncRemote);
+    audio.remote.addEventListener('disconnect', syncRemote);
+    if (typeof audio.remote.watchAvailability === 'function') {
+      audio.remote.watchAvailability((avail) => {
+        castUi.remoteAvail = !!avail;
+        updateCastButtons();
+      }).catch(() => {
+        castUi.remoteAvail = null;
+        updateCastButtons();
+      });
+    }
+  }
+
+  updateCastButtons();
+  castLoadSdk();
+}
+
 function castLoadSdk() {
-  const ua = navigator.userAgent;
-  if (!/Chrome\/\d/.test(ua) || /Edg\/|OPR\/|SamsungBrowser\/|; wv\)/.test(ua) || !window.isSecureContext) return;
+  if (!window.isSecureContext || !navigator.presentation || /; wv\)/.test(navigator.userAgent)) return;
   if (!navigator.onLine) { window.addEventListener('online', castLoadSdk, { once: true }); return; }
   window.__onGCastApiAvailable = (ok) => { if (ok) castReady(); };
   const s = document.createElement('script');
@@ -324,19 +480,20 @@ function castReady() {
       if (e.sessionState === S.SESSION_STARTED || e.sessionState === S.SESSION_RESUMED) castBegin(e.session, e.sessionState === S.SESSION_RESUMED);
       else if (e.sessionState === S.SESSION_ENDED) castEnd();
     });
+    context.addEventListener(fw.CastContextEventType.CAST_STATE_CHANGED, (e) => {
+      castUi.sdkConnecting = e.castState === fw.CastState.CONNECTING;
+      updateCastButtons();
+    });
     // ORIGIN_SCOPED: after a reload, or in another tab of this site, the page joins the speaker already playing.
     context.setOptions({
       receiverApplicationId: chrome.cast.media.DEFAULT_MEDIA_RECEIVER_APP_ID,
       autoJoinPolicy: chrome.cast.AutoJoinPolicy.ORIGIN_SCOPED,
     });
-    // The library's own button element (a real button, so it takes focus and the keyboard); it draws the icon inside.
-    const button = document.createElement('button', { is: 'google-cast-button' });
-    if (!button.querySelector('svg')) return;
-    button.type = 'button';
-    button.className = 'cast';
-    button.setAttribute('aria-label', '投放');
-    document.querySelector('.top').appendChild(button);
-  } catch (e) { /* not the library expected: casting stays out */ }
+    castUi.sdk = true;
+    castUi.sdkBroken = false;
+    castUi.sdkConnecting = context.getCastState() === fw.CastState.CONNECTING;
+    updateCastButtons();
+  } catch (e) { /* not the library expected: casting falls back to Remote Playback or stays out */ }
 }
 
 // Connected. If the phone was playing, it stops and the speaker takes over the column from this piece and this
@@ -345,18 +502,23 @@ function castReady() {
 function castBegin(session, resumed) {
   if (remote.on) return;
   const wasPlaying = !audio.paused;
+  let device = '';
+  try { device = (session.getCastDevice() && session.getCastDevice().friendlyName) || ''; } catch (e) {}
   Object.assign(remote, {
-    on: true, session, loading: false, seq: remote.seq + 1, seekTo: null, seenId: null, topId: -1, dragging: false,
-    fadeFrom: resumed ? remote.fadeFrom : null, sent: null, noFade: false, shown: null, playing: false,
-    plan: keep('plan'), recheck: resumed, lost: false,
+    on: true, session, device, loading: false, seq: remote.seq + 1, seekTo: null, seenId: null, topId: -1,
+    dragging: false, fadeFrom: resumed ? remote.fadeFrom : null, sent: null, noFade: false, shown: null,
+    playing: false, plan: keep('plan'), recheck: resumed, lost: false,
     at: current ? { id: current.id, time: audio.currentTime || 0 } : null,
   });
+  castUi.sdkConnecting = false;
   if (resumed && !sleepIndex) {
     const [i, until] = (keep('sleep') || '').split(' ').map(Number);
     if (i > 0 && i <= SLEEPS.length && until > Date.now()) setSleep(i, i === SLEEPS.length ? 0 : until);
   }
   audio.pause();
   audio.volume = 1;
+  updateCastButtons();
+  showNow();
   try { session.getSessionObj().addMediaListener((m) => { castWatch(m); castSync(); }); } catch (e) {}
   if (!resumed && wasPlaying && current) castLoad(current, remote.at.time);
   remote.timer = setInterval(castSync, 500);
@@ -373,6 +535,8 @@ function castEnd() {
   remote.lost = status === chrome.cast.SessionStatus.DISCONNECTED;
   remote.on = false;
   remote.session = null;
+  remote.device = '';
+  castUi.sdkConnecting = false;
   clearInterval(remote.timer);
   clearTimeout(remote.replan);
   const at = remote.at;
@@ -380,13 +544,14 @@ function castEnd() {
   if (t) {
     current = t;
     keep('track', t.id);
-    if (audio.src !== castUrl(t.file)) audio.src = t.file;
+    if (audio.src !== castUrl(t.file)) audio.src = castUrl(t.file);
     if (audio.readyState >= 1) audio.currentTime = at.time;
     else audio.addEventListener('loadedmetadata', () => { audio.currentTime = at.time; }, { once: true });
     showTime(at.time, remote.dur || t.duration_s);
   }
   $('player').classList.remove('playing');
   if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'none';
+  updateCastButtons();
   showNow();
   renderTracks();
 }
@@ -405,7 +570,16 @@ function castRejoin() {
 }
 
 function castUrl(file) { return new URL(file, location.href).href; }
-function castTrack(m) { return m && m.media ? tracks.find((x) => castUrl(x.file) === m.media.contentId) : null; }
+function castRemoteUrl(file) {
+  const u = new URL(file, location.href);
+  if (u.protocol === 'https:' && u.hostname !== 'localhost' && u.hostname !== '127.0.0.1') return u.href;
+  return new URL(file.replace(/^\.?\//, ''), SITE_ROOT).href;
+}
+function castTrack(m) {
+  if (!m || !m.media) return null;
+  const id = m.media.contentId;
+  return tracks.find((x) => castRemoteUrl(x.file) === id || castUrl(x.file) === id) || null;
+}
 function castTime() { return remote.at ? remote.at.time : 0; }
 
 // The speaker's media session for this connection. Each load starts a new one with a higher id; an older one can
@@ -525,7 +699,7 @@ function castRun(t, from) {
 
 function castRequest(t, from, run) {
   const here = tracks.filter((x) => x.mood === t.mood);
-  const art = castUrl('icons/icon-512.png');
+  const art = castRemoteUrl('icons/icon-512.png');
   const album = '静听 · ' + MOODS.find((m) => m.key === t.mood).name;
   const items = (run || here.map((x) => [x, 0, null])).map(([x, start, length]) => {
     const meta = new chrome.cast.media.MusicTrackMediaMetadata();
@@ -535,7 +709,7 @@ function castRequest(t, from, run) {
     meta.albumName = album;
     meta.trackNumber = here.indexOf(x) + 1;
     meta.images = [lean(new chrome.cast.Image(art))];
-    const info = lean(new chrome.cast.media.MediaInfo(castUrl(x.file), 'audio/mp4'));
+    const info = lean(new chrome.cast.media.MediaInfo(castRemoteUrl(x.file), 'audio/mp4'));
     info.metadata = meta;
     const item = lean(new chrome.cast.media.QueueItem(info));
     item.startTime = start;
@@ -701,9 +875,13 @@ async function start() {
   showLoop();
   showSleep();
   const last = tracks.find((t) => t.id === keep('track'));
-  if (last) { current = last; audio.src = last.file; showNow(); }
+  if (last) { current = last; audio.src = castUrl(last.file); showNow(); }
+  else if (inMood()[0]) {
+    if (!('WebKitPlaybackTargetAvailabilityEvent' in window)) audio.preload = 'none';
+    audio.src = castUrl(inMood()[0].file);
+  }
   renderTracks();
-  castLoadSdk();
+  initCast();
 }
 start();
 
