@@ -14,7 +14,7 @@ import html, json, os, re, shutil, subprocess, sys, time, urllib.parse, urllib.r
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, '.cache', 'src')
-UA = {'User-Agent': 'calm-classical-site/0.1'}
+UA = {'User-Agent': 'JingTingCatalogueBuilder/1.0 (https://yingwang.github.io/jingting/; https://github.com/yingwang/jingting)'}
 FFMPEG = os.environ.get('FFMPEG') or shutil.which('ffmpeg') or 'ffmpeg'
 FFPROBE = os.environ.get('FFPROBE') or shutil.which('ffprobe') or 'ffprobe'
 
@@ -43,6 +43,12 @@ COMPOSERS_ZH = {
     'Danzi': '丹齐', 'Franz Danzi': '丹齐', 'Mussorgsky': '穆索尔斯基', 'Modest Mussorgsky': '穆索尔斯基',
     'Modest Mussorgsky, orch. Maurice Ravel': '穆索尔斯基（拉威尔配器）',
     'Rachmaninoff': '拉赫玛尼诺夫', 'Sergei Rachmaninoff': '拉赫玛尼诺夫',
+    'Purcell': '普赛尔', 'Henry Purcell': '普赛尔',
+    'Luys de Narváez': '纳尔瓦埃斯', 'Luis de Narváez': '纳尔瓦埃斯',
+    'Respighi': '雷斯庇基', 'Ottorino Respighi': '雷斯庇基',
+    'Alessandro Marcello': '马尔切洛',
+    'Johann Sebastian Bach (after Alessandro Marcello)': '巴赫（改编自马尔切洛）',
+    'John Dowland': '道兰德', 'Ferdinando Carulli': '卡鲁利', 'Max Bruch': '布鲁赫',
 }
 
 def licence_url(licence):
@@ -52,13 +58,23 @@ def licence_url(licence):
     return m and 'https://creativecommons.org/licenses/%s/%s/' % (m.group(1).lower(), m.group(2))
 
 def get(url, path):
-    req = urllib.request.Request(url, headers=UA)
-    with urllib.request.urlopen(req, timeout=120) as r, open(path + '.part', 'wb') as f:
-        while True:
-            b = r.read(1 << 16)
-            if not b: break
-            f.write(b)
-    os.replace(path + '.part', path)
+    for attempt in range(4):
+        req = urllib.request.Request(url, headers=UA)
+        try:
+            with urllib.request.urlopen(req, timeout=120) as r, open(path + '.part', 'wb') as f:
+                while True:
+                    b = r.read(1 << 16)
+                    if not b: break
+                    f.write(b)
+            os.replace(path + '.part', path)
+            return
+        except urllib.error.HTTPError as e:
+            if e.code == 429 and attempt < 3:
+                wait = int(e.headers.get('Retry-After') or (15 * (attempt + 1)))
+                print('  rate-limited (429), waiting', wait, 's...')
+                time.sleep(wait)
+                continue
+            raise
 
 def smaller_copy(item):
     """archive.org keeps an MP3 made from each FLAC; take it rather than the FLAC where it is there."""
@@ -91,7 +107,7 @@ def main(chosen):
         dest = os.path.join(ROOT, 'audio', tid + '.m4a')
         if not os.path.exists(dest):
             url = smaller_copy(item)
-            ext = url.rsplit('.', 1)[-1].lower()[:5]
+            ext = urllib.parse.urlparse(url).path.rsplit('.', 1)[-1].lower()[:5]
             src = os.path.join(SRC, tid + '.' + ext)
             if not os.path.exists(src):
                 print('fetch', tid, url)
@@ -102,8 +118,9 @@ def main(chosen):
                     time.sleep(float(os.environ.get("FETCH_GAP", "1")))
                     continue
                 time.sleep(float(os.environ.get("FETCH_GAP", "1")))
+            af = ('pan=stereo|c0=c0|c1=-1*c1,' if item.get('invert_r') else '') + 'loudnorm=I=-22:TP=-2:LRA=15'
             subprocess.run([FFMPEG, '-hide_banner', '-loglevel', 'error', '-y', '-i', src, '-vn', '-ac', '2',
-                            '-af', 'loudnorm=I=-22:TP=-2:LRA=15', '-ar', '44100',
+                            '-af', af, '-ar', '44100',
                             '-c:a', 'aac_at', '-b:a', '96k', '-movflags', '+faststart', dest], check=True)
         dur = float(subprocess.run([FFPROBE, '-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', dest],
                                    capture_output=True, text=True).stdout.strip() or 0)
