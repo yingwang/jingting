@@ -1,7 +1,7 @@
 'use strict';
 // The page itself is kept so the site opens without a connection; a column's music is kept
 // when the listener saves it, and then played from here, a part at a time as the player asks.
-const SHELL = 'shell-v4';
+const SHELL = 'shell-v5';
 const AUDIO = 'audio-v1';
 const SHELL_FILES = [
   './', 'index.html', 'styles.css', 'app.js', 'credits.html', 'data/catalog.json',

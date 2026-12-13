@@ -32,6 +32,10 @@ let saving = false;
 // Casting to a Chromecast, or a Google speaker or display. While a speaker is connected (remote.on) every control on
 // the page is sent to it and the phone stays silent; remote.at is where the speaker is, or was when it last said.
 const SITE_ROOT = 'https://yingwang.github.io/jingting/';
+// The speaker fetches the site's files from jsDelivr's mirror of the repository. Some speakers do not trust the
+// certificate chain GitHub Pages serves (Let's Encrypt YR2, Root YR): an LG WK7 failed every load from the site and
+// played the same file from the mirror at once (13 December 2026). jsDelivr serves files up to 20 MB.
+const CAST_ROOT = 'https://cdn.jsdelivr.net/gh/yingwang/jingting@main/';
 const CAST_SDK = 'https://www.gstatic.com/cv/js/sender/v1/cast_sender.js?loadCastFramework=1';
 const REPLAN_MS = 1500;
 const remote = {
@@ -54,6 +58,7 @@ const remote = {
   fadeFrom: null,     // the speaker's stream volume before the sleep timer began to lower it, to be put back
   sent: null,
   noFade: false,
+  failedId: null,     // the media session the speaker could not load and was told to stop
   shown: null,
   timer: 0,
   watched: new WeakSet(),
@@ -575,13 +580,15 @@ function castRejoin() {
 function castUrl(file) { return new URL(file, location.href).href; }
 function castRemoteUrl(file) {
   const u = new URL(file, location.href);
-  if (u.protocol === 'https:' && u.hostname !== 'localhost' && u.hostname !== '127.0.0.1') return u.href;
-  return new URL(file.replace(/^\.?\//, ''), SITE_ROOT).href;
+  const href = (u.protocol === 'https:' && u.hostname !== 'localhost' && u.hostname !== '127.0.0.1')
+    ? u.href : new URL(file.replace(/^\.?\//, ''), SITE_ROOT).href;
+  return href.startsWith(SITE_ROOT) ? CAST_ROOT + href.slice(SITE_ROOT.length) : href;
 }
 function castTrack(m) {
   if (!m || !m.media) return null;
   const id = m.media.contentId;
-  return tracks.find((x) => castRemoteUrl(x.file) === id || castUrl(x.file) === id) || null;
+  return tracks.find((x) => castRemoteUrl(x.file) === id || castUrl(x.file) === id
+    || new URL(x.file.replace(/^\.?\//, ''), SITE_ROOT).href === id) || null;
 }
 function castTime() { return remote.at ? remote.at.time : 0; }
 
@@ -618,6 +625,15 @@ function castSync() {
       remote.dur = m.media.duration || t.duration_s;
       remote.playing = m.playerState === P.PLAYING || m.playerState === P.BUFFERING || m.loadingItemId != null;
       if (!current || current.id !== t.id) { current = t; keep('track', t.id); showNow(); renderTracks(); }
+      if (m.playerState === P.IDLE && m.idleReason === chrome.cast.media.IdleReason.ERROR) {
+        // The speaker could not load the piece. With "repeat one" it tries again some twenty times a second for as
+        // long as it is left, and the bar sits at 0:00; stop it once, and the page shows the piece paused.
+        remote.playing = false;
+        if (remote.failedId !== m.mediaSessionId) {
+          remote.failedId = m.mediaSessionId;
+          m.stop(new chrome.cast.media.StopRequest(), () => {}, () => {});
+        }
+      }
       if (m.playerState === P.IDLE && m.loadingItemId == null) {
         // The queue came to its end; this is the last report before the library drops it. The volume the timer
         // lowered goes back now, while there is still something to set it on, and "to the end of this piece" is done.
