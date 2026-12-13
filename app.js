@@ -1,11 +1,14 @@
 'use strict';
 
-// The four columns, each a mood the music is chosen for.
+// The columns: four moods the classical music is chosen for, then Chinese music, nature and close, quiet sounds.
 const MOODS = [
   { key: 'focus', name: '专注', line: '平稳地流着，不抢你的注意力。' },
   { key: 'unwind', name: '放空', line: '温和的旋律，让绷着的神经松下来。' },
   { key: 'sleep', name: '入睡', line: '很慢、很轻，听着听着就睡了。' },
   { key: 'morning', name: '清晨', line: '安静里带一点亮，慢慢醒过来。' },
+  { key: 'chinese', name: '国乐', line: '一张琴，几支古曲，弹得不紧不慢。' },
+  { key: 'nature', name: '自然声', line: '雨、溪水和风，没有旋律也能静下来。' },
+  { key: 'asmr', name: 'ASMR', line: '炉火、钟声、翻动的纸，近在耳边的细响。' },
 ];
 const LOOPS = [
   { key: 'list', label: '整栏循环' },

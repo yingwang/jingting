@@ -49,13 +49,15 @@ COMPOSERS_ZH = {
     'Alessandro Marcello': '马尔切洛',
     'Johann Sebastian Bach (after Alessandro Marcello)': '巴赫（改编自马尔切洛）',
     'John Dowland': '道兰德', 'Ferdinando Carulli': '卡鲁利', 'Max Bruch': '布鲁赫',
+    'Traditional': '古曲', 'Field recording': '实地录音',
 }
 
 def licence_url(licence):
-    """The Creative Commons deed for an attribution licence ("CC BY 3.0", "CC BY-SA 4.0"), which the credit
-    must link to; None for anything else."""
-    m = re.fullmatch(r'CC (BY|BY-SA) (\d\.\d)', licence.strip())
-    return m and 'https://creativecommons.org/licenses/%s/%s/' % (m.group(1).lower(), m.group(2))
+    """The Creative Commons deed for an attribution licence ("CC BY 3.0", "CC BY-SA 4.0", or a national port
+    such as "CC BY-SA 3.0 NL"), which the credit must link to; None for anything else."""
+    m = re.fullmatch(r'CC (BY|BY-SA) (\d\.\d)(?: ([A-Z]{2}))?', licence.strip())
+    return m and 'https://creativecommons.org/licenses/%s/%s/%s' % (
+        m.group(1).lower(), m.group(2), (m.group(3).lower() + '/') if m.group(3) else '')
 
 def get(url, path):
     for attempt in range(4):
@@ -118,7 +120,13 @@ def main(chosen):
                     time.sleep(float(os.environ.get("FETCH_GAP", "1")))
                     continue
                 time.sleep(float(os.environ.get("FETCH_GAP", "1")))
-            af = ('pan=stereo|c0=c0|c1=-1*c1,' if item.get('invert_r') else '') + 'loudnorm=I=-22:TP=-2:LRA=15'
+            # "prefilter" is an ffmpeg filter chain a source needs before the loudness step, for example taking
+            # out a DC offset that loudnorm would otherwise turn into a click at the start and end.
+            af = (('pan=stereo|c0=c0|c1=-1*c1,' if item.get('invert_r') else '')
+                  + (item['prefilter'] + ',' if item.get('prefilter') else '')
+                  # "tp" lowers the true-peak ceiling for a source of sharp clicks and crackles, whose peaks the
+                  # AAC encoder otherwise pushes past full scale.
+                  + 'loudnorm=I=-22:TP=%g:LRA=15' % item.get('tp', -2))
             subprocess.run([FFMPEG, '-hide_banner', '-loglevel', 'error', '-y', '-i', src, '-vn', '-ac', '2',
                             '-af', af, '-ar', '44100',
                             '-c:a', 'aac_at', '-b:a', '96k', '-movflags', '+faststart', dest], check=True)
