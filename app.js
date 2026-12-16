@@ -99,24 +99,41 @@ function clock(s) {
   return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(r).padStart(2, '0');
 }
 
+// A time as a screen reader is to say it: "3:20" on its own is read as a time of day.
+function spoken(s) {
+  const p = clock(s).split(':').map(Number);
+  return p.map((v, i) => v + ' ' + ['小时', '分', '秒'][i + 3 - p.length]).join(' ');
+}
+
 function inMood() { return tracks.filter((t) => t.mood === mood); }
 
+// The tabs are made once and after that only marked, so that a tab pressed keeps the focus.
 function renderMoods() {
   const nav = document.querySelector('.moods');
-  nav.innerHTML = '';
-  for (const m of MOODS) {
-    const b = document.createElement('button');
-    b.className = 'mood';
-    b.type = 'button';
-    b.role = 'tab';
-    b.textContent = m.name;
-    b.setAttribute('aria-selected', String(m.key === mood));
-    b.onclick = () => { mood = m.key; keep('mood', mood); renderMoods(); renderTracks(); };
-    nav.appendChild(b);
+  if (!nav.children.length) {
+    for (const m of MOODS) {
+      const b = document.createElement('button');
+      b.className = 'mood';
+      b.type = 'button';
+      b.role = 'tab';
+      b.textContent = m.name;
+      b.dataset.mood = m.key;
+      b.onclick = () => { mood = m.key; keep('mood', mood); renderMoods(); renderTracks(); };
+      nav.appendChild(b);
+    }
   }
+  for (const b of nav.children) b.setAttribute('aria-selected', String(b.dataset.mood === mood));
+  // The strip scrolls sideways with its scroll bar hidden, and on a phone the last columns start out of sight: the
+  // chosen one is brought inside its padding, where a focus ring shows. Only the strip moves, never the page.
+  const r = nav.querySelector('[aria-selected="true"]').getBoundingClientRect(), box = nav.getBoundingClientRect();
+  const pad = parseFloat(getComputedStyle(nav).paddingLeft) || 0;
+  if (r.left < box.left + pad) nav.scrollLeft -= box.left + pad - r.left;
+  else if (r.right > box.right - pad) nav.scrollLeft += r.right - (box.right - pad);
   $('moodLine').textContent = MOODS.find((m) => m.key === mood).line;
 }
 
+// The list is made anew only for another column or catalogue. A change of piece moves the mark alone (markCurrent),
+// so that a button pressed, or reached by a screen reader, stays where it is while the music goes on.
 function renderTracks() {
   const list = $('tracks');
   list.innerHTML = '';
@@ -124,7 +141,7 @@ function renderTracks() {
     const li = document.createElement('li');
     const b = document.createElement('button');
     b.type = 'button';
-    b.className = 'track' + (current && current.id === t.id ? ' on' : '');
+    b.className = 'track';
     b.dataset.id = t.id;
     b.innerHTML = '<span class="n"></span><span class="t"><span class="title"></span><span class="sub"></span></span><span class="kept" aria-hidden="true"></span><span class="d"></span>';
     b.querySelector('.n').textContent = i + 1;
@@ -135,7 +152,16 @@ function renderTracks() {
     li.appendChild(b);
     list.appendChild(li);
   });
+  markCurrent();
   markSaved();
+}
+
+function markCurrent() {
+  for (const b of $('tracks').querySelectorAll('.track')) {
+    const on = !!current && b.dataset.id === current.id;
+    b.classList.toggle('on', on);
+    if (on) b.setAttribute('aria-current', 'true'); else b.removeAttribute('aria-current');
+  }
 }
 
 async function markSaved() {
@@ -245,7 +271,7 @@ function play(t) {
   if (remote.on) castLoad(t, 0);
   else { remote.lost = false; audio.preload = 'metadata'; audio.src = castUrl(t.file); audio.play().catch(() => {}); }
   showNow();
-  renderTracks();
+  markCurrent();
 }
 
 // Play the piece in the bar. After a failed load the element does not fetch the same address again by itself, so it
@@ -308,10 +334,10 @@ audio.addEventListener('play', () => {
   sleepLapse();                               // before the first timeupdate, which would stop it at once
   held = false;
   if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'none';   // a failed load had declared it paused
-  $('player').classList.add('playing');
+  showPlaying(true);
 });
 // The pause at the end of a piece is not held: the next follows, and a timer that ran out meanwhile still stops it.
-audio.addEventListener('pause', () => { if (!audio.ended) held = true; if (!remote.on) $('player').classList.remove('playing'); });
+audio.addEventListener('pause', () => { if (!audio.ended) held = true; if (!remote.on) showPlaying(false); });
 // A piece that cannot be loaded or decoded leaves the element neither paused nor ended, silent at 0:00, with
 // nothing to follow it. Offline, a piece that was never saved gives way to the next saved one in the column,
 // once round at most (only to its end with 放完即停), so that a column saved before newer pieces were added still
@@ -347,9 +373,11 @@ audio.addEventListener('error', async () => {
 audio.addEventListener('loadstart', () => { if (note) { note = ''; showNow(); } });
 audio.addEventListener('timeupdate', () => {
   if (remote.on) return;
+  const all = audio.duration || (current && current.duration_s);
   $('timeNow').textContent = clock(audio.currentTime);
-  $('timeAll').textContent = clock(audio.duration || (current && current.duration_s));
+  $('timeAll').textContent = clock(all);
   if (audio.duration) $('seek').value = String(Math.round(1000 * audio.currentTime / audio.duration));
+  $('seek').setAttribute('aria-valuetext', spoken(audio.currentTime) + '，共 ' + spoken(all));
   sleepTick();
 });
 $('seek').addEventListener('input', (e) => {
@@ -376,14 +404,29 @@ $('nowIntro').onclick = (e) => {
   b.setAttribute('aria-expanded', String(b.getAttribute('aria-expanded') !== 'true'));
 };
 // The player grows when its introduction is opened; keep the end of the page, with the credits link, clear of it.
+// A track reached with the keyboard is scrolled clear of it too: to the browser, one behind the bar is already in view.
 if ('ResizeObserver' in window) {
   new ResizeObserver(() => {
     const p = $('player');
-    document.body.style.paddingBottom = p.hidden ? '' : Math.ceil(p.getBoundingClientRect().height) + 12 + 'px';
+    const pad = p.hidden ? '' : Math.ceil(p.getBoundingClientRect().height) + 12 + 'px';
+    document.body.style.paddingBottom = pad;
+    document.documentElement.style.scrollPaddingBottom = pad;
   }).observe($('player'));
 }
 
-function showLoop() { $('loop').textContent = LOOPS.find((l) => l.key === loop).label; }
+// The play button shows pause while the music plays, and is named for what a press does.
+function showPlaying(on) {
+  $('player').classList.toggle('playing', on);
+  $('play').setAttribute('aria-label', on ? '暂停' : '播放');
+}
+
+// The loop and timer buttons are named for what they are as well as what they show, which alone would read as a bare
+// phrase ("本曲放完") to someone who cannot see where it sits.
+function showLoop() {
+  const label = LOOPS.find((l) => l.key === loop).label;
+  $('loop').textContent = label;
+  $('loop').setAttribute('aria-label', '循环方式：' + label);
+}
 $('loop').onclick = () => {
   const i = LOOPS.findIndex((l) => l.key === loop);
   loop = LOOPS[(i + 1) % LOOPS.length].key;
@@ -406,6 +449,7 @@ function showSleep() {
   if (sleepIndex === 0) b.textContent = '定时关闭';
   else if (sleepIndex === SLEEPS.length) b.textContent = '本曲放完';
   else b.textContent = Math.max(0, Math.ceil((sleepAt - Date.now()) / 60000)) + ' 分后关';   // rounded up: the last minute reads 1, not 0
+  b.setAttribute('aria-label', sleepIndex === 0 ? '定时关闭' : '定时关闭：' + b.textContent);
 }
 $('sleep').onclick = () => {
   const i = (sleepIndex + 1) % (SLEEPS.length + 1);
@@ -470,6 +514,8 @@ function updateCastButtons() {
   const on = castConnected();
   const busy = castConnecting();
   const status = castStatusText();
+  // The state is in the name alone: a press opens the speaker dialog rather than turning anything on or off, so the
+  // button is not marked pressed.
   const label = on ? status + '，点击管理或断开' : busy ? status : '投放';
   for (const id of ['castTop', 'castBar']) {
     const b = $(id);
@@ -477,7 +523,6 @@ function updateCastButtons() {
     b.hidden = !show;
     b.classList.toggle('on', on);
     b.classList.toggle('connecting', busy);
-    b.setAttribute('aria-pressed', String(on));
     b.setAttribute('aria-label', label);
   }
 }
@@ -489,7 +534,7 @@ function prepareAudioForCast() {
     current = first;
     keep('track', first.id);
     showNow();
-    renderTracks();
+    markCurrent();
   }
   audio.preload = 'metadata';
   const url = castUrl(current.file);
@@ -690,11 +735,11 @@ function castEnd() {
     else audio.addEventListener('loadedmetadata', () => { if (audio.src === url) audio.currentTime = at.time; }, { once: true });
     showTime(at.time, remote.dur || t.duration_s);
   }
-  $('player').classList.remove('playing');
+  showPlaying(false);
   if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'none';
   updateCastButtons();
   showNow();
-  renderTracks();
+  markCurrent();
 }
 
 // Play pressed while the connection is lost: if a speaker can be seen, the cast dialog opens to connect again rather
@@ -757,7 +802,7 @@ function castSync() {
       remote.at = { id: t.id, time: remote.seekTo !== null ? remote.seekTo : m.getEstimatedTime() };
       remote.dur = m.media.duration || t.duration_s;
       remote.playing = m.playerState === P.PLAYING || m.playerState === P.BUFFERING || m.loadingItemId != null;
-      if (!current || current.id !== t.id) { current = t; keep('track', t.id); showNow(); renderTracks(); }
+      if (!current || current.id !== t.id) { current = t; keep('track', t.id); showNow(); markCurrent(); }
       if (m.playerState === P.IDLE && m.idleReason === chrome.cast.media.IdleReason.ERROR) {
         // The speaker could not load the piece. With "repeat one" it tries again some twenty times a second for as
         // long as it is left, and the bar sits at 0:00; stop it once, and the page shows the piece paused, and why.
@@ -783,7 +828,7 @@ function castSync() {
     }
   }
   castSleep(m);
-  $('player').classList.toggle('playing', remote.playing);
+  showPlaying(remote.playing);
   if (!remote.dragging) showTime(castTime(), remote.dur);
   if ('mediaSession' in navigator && remote.shown !== remote.playing) {
     remote.shown = remote.playing;
@@ -795,6 +840,7 @@ function showTime(time, dur) {
   $('timeNow').textContent = clock(time);
   $('timeAll').textContent = clock(dur);
   if (dur) $('seek').value = String(Math.round(1000 * time / dur));
+  $('seek').setAttribute('aria-valuetext', spoken(time) + '，共 ' + spoken(dur));
 }
 
 // Give the speaker the column as a queue, from this piece at this moment. With no timer, the loop setting becomes the
@@ -940,7 +986,7 @@ function castPlay() {
   current = t;
   castLoad(t, at && at.id === t.id && at.time < t.duration_s - 2 ? at.time : 0);
   showNow();
-  renderTracks();
+  markCurrent();
 }
 
 // Pause, and put back the volume if the sleep timer had lowered it (only after the pause, so there is no swell).

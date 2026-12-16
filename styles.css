@@ -2,10 +2,14 @@
   --bg: #f4f1ea;
   --card: #fbfaf6;
   --ink: #1f2933;
-  --soft: #6b7480;
+  --soft: #666f7b;
   --line: #e2ddd2;
   --accent: #3a6ea5;
   --accent-soft: #dfe8f2;
+  /* Text on --accent-soft: --accent a shade darker, so that it reads at 4.5:1. */
+  --accent-ink: #366aa1;
+  /* The introduction's opacity; in the light theme no fainter than still reads at 4.5:1. */
+  --dim: 0.97;
   --bar: rgba(251, 250, 246, 0.96);
 }
 @media (prefers-color-scheme: dark) {
@@ -17,6 +21,8 @@
     --line: #253049;
     --accent: #8fb4e0;
     --accent-soft: #22314d;
+    --accent-ink: #8fb4e0;
+    --dim: 0.85;
     --bar: rgba(23, 32, 54, 0.97);
   }
 }
@@ -53,7 +59,12 @@ a { color: var(--accent); }
   position: absolute; top: calc(27px + env(safe-area-inset-top)); right: -11px;
 }
 
-.moods { display: flex; gap: 8px; margin: 18px 0 10px; overflow-x: auto; scrollbar-width: none; }
+/* The strip scrolls, and so clips whatever is drawn outside it: the padding, taken back by the margins, and the scroll
+   padding leave room for a tab's focus ring. */
+.moods {
+  display: flex; gap: 8px; margin: 14px -4px 6px; padding: 4px; scroll-padding: 0 4px;
+  overflow-x: auto; scrollbar-width: none;
+}
 .moods::-webkit-scrollbar { display: none; }
 .mood {
   flex: none; padding: 7px 16px; border-radius: 999px;
@@ -65,7 +76,7 @@ a { color: var(--accent); }
 .mood-line { margin: 0; color: var(--soft); font-size: 14px; }
 .save {
   flex: none; padding: 6px 12px; border-radius: 10px; font-size: 14px;
-  background: var(--accent-soft); color: var(--accent);
+  background: var(--accent-soft); color: var(--accent-ink);
 }
 .save[disabled] { opacity: 0.6; cursor: default; }
 
@@ -102,7 +113,7 @@ a { color: var(--accent); }
 /* A few lines about the piece: one line, cut short, until pressed; pressed again it folds back. */
 .now-intro {
   display: block; width: 100%; padding: 0; margin: 2px 0 0; text-align: left;
-  font-size: 12px; line-height: 1.5; color: var(--soft); opacity: 0.85;
+  font-size: 12px; line-height: 1.5; color: var(--soft); opacity: var(--dim);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .now-intro[aria-expanded="true"] { white-space: normal; }
