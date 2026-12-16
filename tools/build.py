@@ -1,22 +1,30 @@
 #!/usr/bin/env python3
 """Fetch the chosen recordings, make the site's audio files and its catalogue and credits.
 
-    python3 -I tools/build.py <chosen catalogue.json>
+    python3 -I tools/build.py tools/catalogue-input.json
 
+tools/catalogue-input.json is the whole catalogue in its order: for every piece, where its recording comes from
+(file_url, source), how it is treated (invert_r, prefilter, tp) and the text the site shows.
 Each recording is fetched once into .cache/src (kept out of the site), one at a time and a second
 apart, from the source the catalogue names; archive.org's own MP3 copy of a FLAC is taken where
 there is one, to fetch a fifth as much. Each becomes audio/<id>.m4a, AAC at 96 kb/s, its loudness
-brought to one level so no piece is suddenly louder than the one before. A piece whose audio file is already
-there is neither fetched nor converted again. Entries marked "excluded" (looked at and not taken) are passed over.
+brought to one level so no piece is suddenly louder than the one before. tools/built.json keeps a fingerprint of
+what each audio file was made from, and a piece is fetched and converted again only when that has changed or its
+file is missing or unreadable. Entries marked "excluded" (looked at and not taken) are passed over.
 Each piece's short introduction, intro_zh, is taken from the catalogue given, or else kept from the site's own.
+The encoder is Apple's aac_at where ffmpeg has it and ffmpeg's own aac elsewhere; the "tp" values were set by
+measuring aac_at's output, so a piece made with aac is worth checking for peaks.
 """
-import html, json, os, re, shutil, subprocess, sys, time, urllib.parse, urllib.request
+import functools, hashlib, html, json, os, re, shutil, subprocess, sys, time, urllib.parse, urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, '.cache', 'src')
+BUILT = os.path.join(ROOT, 'tools', 'built.json')
 UA = {'User-Agent': 'JingTingCatalogueBuilder/1.0 (https://yingwang.github.io/jingting/; https://github.com/yingwang/jingting)'}
 FFMPEG = os.environ.get('FFMPEG') or shutil.which('ffmpeg') or 'ffmpeg'
 FFPROBE = os.environ.get('FFPROBE') or shutil.which('ffprobe') or 'ffprobe'
+# How every piece is encoded, apart from the encoder itself, which encoder() chooses.
+ENCODE = ['-vn', '-ac', '2', '-ar', '44100', '-b:a', '96k', '-movflags', '+faststart']
 
 COMPOSERS_ZH = {
     'Bach': '巴赫', 'Johann Sebastian Bach': '巴赫', 'Satie': '萨蒂', 'Erik Satie': '萨蒂',
@@ -60,23 +68,35 @@ def licence_url(licence):
         m.group(1).lower(), m.group(2), (m.group(3).lower() + '/') if m.group(3) else '')
 
 def get(url, path):
-    for attempt in range(4):
-        req = urllib.request.Request(url, headers=UA)
-        try:
-            with urllib.request.urlopen(req, timeout=120) as r, open(path + '.part', 'wb') as f:
-                while True:
-                    b = r.read(1 << 16)
-                    if not b: break
-                    f.write(b)
-            os.replace(path + '.part', path)
-            return
-        except urllib.error.HTTPError as e:
-            if e.code == 429 and attempt < 3:
-                wait = int(e.headers.get('Retry-After') or (15 * (attempt + 1)))
-                print('  rate-limited (429), waiting', wait, 's...')
-                time.sleep(wait)
-                continue
-            raise
+    try:
+        for attempt in range(4):
+            req = urllib.request.Request(url, headers=UA)
+            try:
+                with urllib.request.urlopen(req, timeout=120) as r, open(path + '.part', 'wb') as f:
+                    size, got = r.headers.get('Content-Length'), 0
+                    while True:
+                        b = r.read(1 << 16)
+                        if not b: break
+                        f.write(b); got += len(b)
+                # A connection the server closes early ends the read quietly, just as the end of the file does,
+                # so only the count against Content-Length tells a cut-off download from a whole one.
+                if size and got != int(size):
+                    if attempt < 3:
+                        print('  only %d of %s bytes arrived, trying again...' % (got, size))
+                        time.sleep(15 * (attempt + 1))
+                        continue
+                    raise IOError('only %d of %s bytes arrived' % (got, size))
+                os.replace(path + '.part', path)
+                return
+            except urllib.error.HTTPError as e:
+                if e.code == 429 and attempt < 3:
+                    wait = int(e.headers.get('Retry-After') or (15 * (attempt + 1)))
+                    print('  rate-limited (429), waiting', wait, 's...')
+                    time.sleep(wait)
+                    continue
+                raise
+    finally:
+        if os.path.exists(path + '.part'): os.remove(path + '.part')
 
 def smaller_copy(item):
     """archive.org keeps an MP3 made from each FLAC; take it rather than the FLAC where it is there."""
@@ -95,43 +115,103 @@ def smaller_copy(item):
         print('  no smaller copy:', e)
     return url
 
+def filters(item):
+    # "prefilter" is an ffmpeg filter chain a source needs before the loudness step, for example taking
+    # out a DC offset that loudnorm would otherwise turn into a click at the start and end.
+    return (('pan=stereo|c0=c0|c1=-1*c1,' if item.get('invert_r') else '')
+            + (item['prefilter'] + ',' if item.get('prefilter') else '')
+            # "tp" lowers the true-peak ceiling for a source of sharp clicks and crackles, whose peaks the
+            # AAC encoder otherwise pushes past full scale.
+            + 'loudnorm=I=-22:TP=%g:LRA=15' % item.get('tp', -2))
+
+def mark(item):
+    """A fingerprint of everything that shapes a piece's audio file: where it comes from, its filters and how it is
+    encoded. The encoder is left out, so files made with aac_at do not look out of date where there is only aac."""
+    key = json.dumps([item.get('source', ''), item.get('file_url', ''), filters(item), ENCODE])
+    return hashlib.sha256(key.encode()).hexdigest()[:16]
+
+@functools.lru_cache(None)
+def encoder():
+    """aac_at, which only ffmpeg builds for Apple systems have, or else ffmpeg's own aac."""
+    out = subprocess.run([FFMPEG, '-hide_banner', '-encoders'], capture_output=True, text=True).stdout
+    name = 'aac_at' if re.search(r'\baac_at\b', out) else 'aac'
+    print('encoder:', name)
+    return name
+
+def duration(path):
+    """How long an audio file plays, in seconds, or None when ffprobe cannot tell."""
+    if not os.path.exists(path): return None
+    r = subprocess.run([FFPROBE, '-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', path],
+                       capture_output=True, text=True)
+    try:
+        return float(r.stdout.strip()) or None
+    except ValueError:
+        return None
+
+def make(item, dest):
+    """Fetch a piece's recording and encode it into dest, which is only ever replaced by a whole, checked file."""
+    tid = item['id']
+    if not item.get('file_url'):
+        raise ValueError('the input gives no file_url to make it from')
+    url = smaller_copy(item)
+    ext = urllib.parse.urlparse(url).path.rsplit('.', 1)[-1].lower()[:5]
+    # The kept copy is named after its address as well, so a piece given a new address is fetched again.
+    src = os.path.join(SRC, '%s-%s.%s' % (tid, hashlib.sha256(url.encode()).hexdigest()[:8], ext))
+    if not os.path.exists(src):
+        print('fetch', tid, url)
+        try:
+            get(url, src)
+        finally:
+            time.sleep(float(os.environ.get("FETCH_GAP", "1")))
+    tmp = dest[:-len('.m4a')] + '.part.m4a'
+    try:
+        subprocess.run([FFMPEG, '-hide_banner', '-loglevel', 'error', '-y', '-i', src, '-af', filters(item)]
+                       + ENCODE + ['-c:a', encoder(), tmp], check=True)
+        # A source damaged part way can still end in a playable but shorter file, so the length is checked too.
+        want, got = duration(src), duration(tmp)
+        if not got or (want and abs(got - want) > max(2, want * 0.02)):
+            raise RuntimeError('the new file lasts %s s and its source %s s' % (got, want))
+        os.replace(tmp, dest)
+    finally:
+        if os.path.exists(tmp): os.remove(tmp)
+
+def save(built):
+    with open(BUILT + '.part', 'w') as f:
+        json.dump(built, f, ensure_ascii=False, indent=1, sort_keys=True)
+        f.write('\n')
+    os.replace(BUILT + '.part', BUILT)
+
 def main(chosen):
     items = [t for t in json.load(open(chosen)) if not t.get('excluded')]
     try:
         before = {t['id']: t for t in json.load(open(os.path.join(ROOT, 'data', 'catalog.json')))}
     except (OSError, ValueError):
         before = {}
+    try:
+        built = json.load(open(BUILT))
+    except OSError:
+        built = {}
     os.makedirs(SRC, exist_ok=True)
     os.makedirs(os.path.join(ROOT, 'audio'), exist_ok=True)
-    out = []
+    out, failed = [], []
     for item in items:
         tid = item['id']
         dest = os.path.join(ROOT, 'audio', tid + '.m4a')
-        if not os.path.exists(dest):
-            url = smaller_copy(item)
-            ext = urllib.parse.urlparse(url).path.rsplit('.', 1)[-1].lower()[:5]
-            src = os.path.join(SRC, tid + '.' + ext)
-            if not os.path.exists(src):
-                print('fetch', tid, url)
-                try:
-                    get(url, src)
-                except Exception as e:
-                    print('  skipped:', e)
-                    time.sleep(float(os.environ.get("FETCH_GAP", "1")))
-                    continue
-                time.sleep(float(os.environ.get("FETCH_GAP", "1")))
-            # "prefilter" is an ffmpeg filter chain a source needs before the loudness step, for example taking
-            # out a DC offset that loudnorm would otherwise turn into a click at the start and end.
-            af = (('pan=stereo|c0=c0|c1=-1*c1,' if item.get('invert_r') else '')
-                  + (item['prefilter'] + ',' if item.get('prefilter') else '')
-                  # "tp" lowers the true-peak ceiling for a source of sharp clicks and crackles, whose peaks the
-                  # AAC encoder otherwise pushes past full scale.
-                  + 'loudnorm=I=-22:TP=%g:LRA=15' % item.get('tp', -2))
-            subprocess.run([FFMPEG, '-hide_banner', '-loglevel', 'error', '-y', '-i', src, '-vn', '-ac', '2',
-                            '-af', af, '-ar', '44100',
-                            '-c:a', 'aac_at', '-b:a', '96k', '-movflags', '+faststart', dest], check=True)
-        dur = float(subprocess.run([FFPROBE, '-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', dest],
-                                   capture_output=True, text=True).stdout.strip() or 0)
+        dur = duration(dest) if built.get(tid) == mark(item) else None
+        if not dur:
+            print('make', tid)
+            try:
+                make(item, dest)
+                built[tid] = mark(item)
+                save(built)
+            except Exception as e:
+                print('  not made:', tid + ':', e)
+                failed.append(tid)
+            # Where a piece could not be made again, the file it had before, if there is a readable one, stays.
+            dur = duration(dest)
+            if not dur:
+                print('  left out of the catalogue:', tid)
+                continue
         out.append({
             'id': tid, 'mood': item['mood'],
             'composer': item['composer'], 'composer_zh': COMPOSERS_ZH.get(item['composer'], item['composer']),
@@ -145,6 +225,13 @@ def main(chosen):
         print('  ok', tid, round(dur), 's')
     json.dump(out, open(os.path.join(ROOT, 'data', 'catalog.json'), 'w'), ensure_ascii=False, indent=1)
     credits(out)
+    named = {os.path.basename(t['file']) for t in out}
+    extra = sorted(n for n in os.listdir(os.path.join(ROOT, 'audio')) if n not in named and not n.startswith('.'))
+    if extra:
+        print('in audio/ but not in the catalogue (left in place):', ' '.join(extra))
+    if failed:
+        print('not made this time:', ' '.join(failed))
+    return 1 if failed else 0
 
 def credits(out):
     def licence(t):
@@ -169,4 +256,4 @@ def credits(out):
     open(os.path.join(ROOT, 'credits.html'), 'w').write(page)
 
 if __name__ == '__main__':
-    main(sys.argv[1])
+    sys.exit(main(sys.argv[1]))
