@@ -9,10 +9,18 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if not rng or not os.path.isfile(path):
             return super().send_head()
         size = os.path.getsize(path)
+        # The same answers sw.js gives from a saved copy, so a test here meets what a listener meets offline:
+        # "bytes=-N" is the last N bytes, and a range that cannot be met is refused with 416.
         m = re.match(r'bytes=(\d*)-(\d*)', rng)
-        start = int(m.group(1)) if m and m.group(1) else 0
-        end = int(m.group(2)) if m and m.group(2) else size - 1
+        if not m or not (m.group(1) or m.group(2)):
+            return self.refuse(size)
+        start = int(m.group(1)) if m.group(1) else 0
+        end = int(m.group(2)) if m.group(2) else size - 1
+        if not m.group(1):
+            start, end = max(0, size - int(m.group(2))), size - 1
         end = min(end, size - 1)
+        if start >= size or start > end:
+            return self.refuse(size)
         f = open(path, 'rb'); f.seek(start)
         self.send_response(206)
         self.send_header('Content-Type', self.guess_type(path))
@@ -22,6 +30,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.end_headers()
         self._left = end - start + 1
         return f
+
+    def refuse(self, size):
+        self.send_response(416)
+        self.send_header('Content-Range', 'bytes */%d' % size)
+        self.send_header('Content-Length', '0')
+        self.end_headers()
 
     def copyfile(self, source, outputfile):
         left = getattr(self, '_left', None)
