@@ -211,6 +211,33 @@ async function saveMood() {
   markSaved();
 }
 
+// Pieces taken out of the catalogue stay among the listener's saved music, taking room, until they are removed here.
+// The music is the listener's, so a piece goes only when a catalogue fetched from the network in this visit leaves it
+// out, as well as the one the page opened with: a copy kept from an earlier visit may be older than what was saved.
+// Other sites on this origin may keep a cache of the same name; only this site's own audio/ is looked at.
+async function tidy() {
+  if (!('caches' in window) || !navigator.onLine) return;
+  try {
+    if (!(await caches.has(AUDIO_CACHE))) return;
+    const cache = await caches.open(AUDIO_CACHE);
+    const own = new URL('audio/', location.href).href;
+    const listed = (list) => new Set(list.map((t) => new URL(t.file, location.href).href));
+    const known = listed(tracks);
+    let gone = (await cache.keys()).filter((r) => r.url.startsWith(own) && !known.has(r.url));
+    if (!gone.length) return;
+    // The query is this visit's own. When the network fails or is slow the service worker gives its kept copy, which
+    // still carries the address it was first fetched by; an answer under this address came from the network.
+    const url = new URL('data/catalog.json?fresh=' + Date.now(), location.href).href;
+    const res = await fetch(url, { cache: 'no-store' });
+    if (!res.ok || res.url !== url) return;
+    const fresh = await res.json();
+    if (!Array.isArray(fresh) || !fresh.length || !fresh.every((t) => t && typeof t.file === 'string')) return;
+    const still = listed(fresh);
+    gone = gone.filter((r) => !still.has(r.url));
+    for (const r of gone) await cache.delete(r);
+  } catch (e) { /* nothing more is removed; the next visit looks again */ }
+}
+
 function play(t) {
   current = t;
   keep('track', t.id);
@@ -994,6 +1021,7 @@ async function start() {
   }
   renderTracks();
   initCast();
+  tidy();
 }
 start();
 
