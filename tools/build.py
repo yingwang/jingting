@@ -11,6 +11,8 @@ there is one, to fetch a fifth as much. Each becomes audio/<id>.m4a, AAC at 96 k
 brought to one level so no piece is suddenly louder than the one before. tools/built.json keeps a fingerprint of
 what each audio file was made from, and a piece is fetched and converted again only when that has changed or its
 file is missing or unreadable. Entries marked "excluded" (looked at and not taken) are passed over.
+Before anything is fetched or written it makes sure ffmpeg and ffprobe work, and a run in which any piece could not
+be made says which and why and leaves data/catalog.json and credits.html as they were.
 Each piece's short introduction, intro_zh, is taken from the catalogue given, or else kept from the site's own.
 The encoder is Apple's aac_at where ffmpeg has it and ffmpeg's own aac elsewhere; the "tp" values were set by
 measuring aac_at's output, so a piece made with aac is worth checking for peaks.
@@ -132,10 +134,12 @@ def mark(item):
 
 @functools.lru_cache(None)
 def encoder():
-    """aac_at, which only ffmpeg builds for Apple systems have, or else ffmpeg's own aac."""
-    out = subprocess.run([FFMPEG, '-hide_banner', '-encoders'], capture_output=True, text=True).stdout
-    name = 'aac_at' if re.search(r'\baac_at\b', out) else 'aac'
-    print('encoder:', name)
+    """aac_at, which only ffmpeg builds for Apple systems have, or else ffmpeg's own aac; None when ffmpeg lists
+    neither, as it does when it cannot run properly."""
+    r = subprocess.run([FFMPEG, '-hide_banner', '-encoders'], capture_output=True, text=True)
+    out = r.stdout if r.returncode == 0 else ''
+    name = 'aac_at' if re.search(r'\baac_at\b', out) else 'aac' if re.search(r'\baac\b', out) else None
+    if name: print('encoder:', name)
     return name
 
 def duration(path):
@@ -144,9 +148,35 @@ def duration(path):
     r = subprocess.run([FFPROBE, '-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', path],
                        capture_output=True, text=True)
     try:
-        return float(r.stdout.strip()) or None
+        d = float(r.stdout.strip())
     except ValueError:
         return None
+    # float() takes "nan" and "inf" as well, and what an ffprobe that failed prints is no answer.
+    return d if r.returncode == 0 and 0 < d < float('inf') else None
+
+def broken(items):
+    """What keeps ffmpeg or ffprobe from being relied on, or None when both give real answers. A broken ffprobe makes
+    every finished file look unreadable, so a run that went on would fetch and encode every piece again only to turn
+    each new file down; a sensible length read from a file already made is the proof that matters."""
+    def says(tool):
+        r = subprocess.run([tool, '-version'], capture_output=True, text=True)
+        return ((r.stdout.strip() or r.stderr.strip()).splitlines() or ['nothing'])[0]
+    try:
+        if not encoder():
+            return '%s lists no AAC encoder; its -version says: %s' % (FFMPEG, says(FFMPEG))
+        done = [p for p in (os.path.join(ROOT, 'audio', t['id'] + '.m4a') for t in items) if os.path.exists(p)]
+        # Every finished file is tried before giving up, so one damaged file is made again rather than taken for
+        # a broken ffprobe. Where none is made yet, ffprobe can only be asked what it is, which proves less.
+        if not any(duration(p) for p in done):
+            said = says(FFPROBE)
+            if done:
+                return '%s reads no length from any of the %d finished files in audio/; its -version says: %s' % (
+                    FFPROBE, len(done), said)
+            if not said.startswith('ffprobe version'):
+                return '%s does not answer as ffprobe does; its -version says: %s' % (FFPROBE, said)
+    except (OSError, ValueError) as e:
+        # What a tool prints is read as text, so one that prints bytes which are not text raises ValueError.
+        return str(e)
 
 def make(item, dest):
     """Fetch a piece's recording and encode it into dest, which is only ever replaced by a whole, checked file."""
@@ -183,6 +213,10 @@ def save(built):
 
 def main(chosen):
     items = [t for t in json.load(open(chosen)) if not t.get('excluded')]
+    fault = broken(items)
+    if fault:
+        print('stopped before fetching, making or writing anything, as ffmpeg or ffprobe does not work:', fault)
+        return 1
     try:
         before = {t['id']: t for t in json.load(open(os.path.join(ROOT, 'data', 'catalog.json')))}
     except (OSError, ValueError):
@@ -204,13 +238,11 @@ def main(chosen):
                 make(item, dest)
                 built[tid] = mark(item)
                 save(built)
+                dur = duration(dest)
+                if not dur: raise RuntimeError('ffprobe reads no length from the new file')
             except Exception as e:
                 print('  not made:', tid + ':', e)
-                failed.append(tid)
-            # Where a piece could not be made again, the file it had before, if there is a readable one, stays.
-            dur = duration(dest)
-            if not dur:
-                print('  left out of the catalogue:', tid)
+                failed.append('%s: %s' % (tid, e))
                 continue
         out.append({
             'id': tid, 'mood': item['mood'],
@@ -223,15 +255,19 @@ def main(chosen):
             'intro_zh': item.get('intro_zh') or before.get(tid, {}).get('intro_zh', ''),
         })
         print('  ok', tid, round(dur), 's')
-    json.dump(out, open(os.path.join(ROOT, 'data', 'catalog.json'), 'w'), ensure_ascii=False, indent=1)
-    credits(out)
-    named = {os.path.basename(t['file']) for t in out}
+    named = {t['id'] + '.m4a' for t in items}
     extra = sorted(n for n in os.listdir(os.path.join(ROOT, 'audio')) if n not in named and not n.startswith('.'))
     if extra:
         print('in audio/ but not in the catalogue (left in place):', ' '.join(extra))
     if failed:
-        print('not made this time:', ' '.join(failed))
-    return 1 if failed else 0
+        # A catalogue written now would leave out or misdescribe the pieces that failed, so the site's own stays as
+        # it was. What was made is kept with its fingerprint, and the next run that succeeds writes it in.
+        print('not made this time, so data/catalog.json and credits.html are left as they were:')
+        for f in failed: print(' ', f)
+        return 1
+    json.dump(out, open(os.path.join(ROOT, 'data', 'catalog.json'), 'w'), ensure_ascii=False, indent=1)
+    credits(out)
+    return 0
 
 def credits(out):
     def licence(t):
