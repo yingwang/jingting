@@ -66,7 +66,8 @@ const remote = {
   fadeFrom: null,     // the speaker's stream volume before the sleep timer began to lower it, to be put back
   sent: null,
   noFade: false,
-  failedId: null,     // the media session the speaker could not load and was told to stop
+  failedId: null,     // the media session the speaker could not load and was told to stop (numbered anew at each connection)
+  hold: false,        // pause was pressed while a queue was on its way: it is paused once it answers
   shown: null,
   timer: 0,
   watched: new WeakSet(),
@@ -259,8 +260,9 @@ function showNow() {
   $('player').hidden = false;
   $('nowTitle').textContent = current.title_zh;
   const status = castConnected() ? castStatusText() : '';
-  // Why the piece stopped comes first, where a long list of performers cannot push it out of sight.
-  const why = !remote.on && audio.error ? note : '';
+  // Why the piece stopped comes first, where a long list of performers cannot push it out of sight. While casting,
+  // that is the speaker's newest media session having failed to load and been stopped.
+  const why = remote.on ? (remote.failedId === remote.topId ? '投放设备没能载入' : '') : audio.error ? note : '';
   $('nowSub').textContent = (why ? why + ' · ' : '') + current.composer_zh + ' · ' + current.performer + (status ? ' · ' + status : '');
   // The introduction shows one line until pressed; a new piece starts folded again.
   const intro = $('nowIntro');
@@ -516,6 +518,12 @@ function onCastClick() {
       const wasOn = remote.on;
       context.requestSession().catch((err) => {
         const code = err && typeof err === 'object' ? err.code : err;
+        // A press while the dialog or the connection of an earlier press is still open is refused at once; that
+        // request goes on, and it alone decides what happens.
+        if (code === 'invalid_parameter') return;
+        // The library reports a failed start only for a request made while it had a speaker listed as ready. Made
+        // before one was found, a speaker chosen that then fails to start would leave the buttons connecting for good.
+        if (castUi.sdkConnecting && !remote.on) { castUi.sdkConnecting = false; updateCastButtons(); }
         if (code === 'cancel') return;
         if (wasOn) {
           try { context.endCurrentSession(true); } catch (e) {}
@@ -525,7 +533,10 @@ function onCastClick() {
           castUi.sdkBroken = true;
           updateCastButtons();
         }
-        if (castUi.remoteApi && (castUi.sdkBroken || castUi.remoteAvail !== false)) remotePrompt();
+        // Remote Playback's picker opens only while the press still counts as one: a speaker chosen that fails to
+        // start answers seconds later, too late for it.
+        const pressed = !navigator.userActivation || navigator.userActivation.isActive;
+        if (castUi.remoteApi && pressed && (castUi.sdkBroken || castUi.remoteAvail !== false)) remotePrompt();
       });
       return;
     } catch (e) {
@@ -633,7 +644,7 @@ function castBegin(session, resumed) {
   Object.assign(remote, {
     on: true, session, device, loading: false, seq: remote.seq + 1, seekTo: null, seenId: null, topId: -1,
     dragging: false, fadeFrom: resumed ? remote.fadeFrom : null, sent: null, noFade: false, shown: null,
-    playing: false, plan: keep('plan'), recheck: resumed, lost: false,
+    playing: false, plan: keep('plan'), recheck: resumed, lost: false, failedId: null, hold: false,
     at: current ? { id: current.id, time: audio.currentTime || 0 } : null,
   });
   castUi.sdkConnecting = false;
@@ -670,9 +681,13 @@ function castEnd() {
   if (t) {
     current = t;
     keep('track', t.id);
-    if (audio.src !== castUrl(t.file)) audio.src = castUrl(t.file);
+    const url = castUrl(t.file);
+    if (audio.src !== url) audio.src = url;
+    // With the piece's length not known yet, the place is set once it is. That may come only after another piece has
+    // been chosen (a first visit loads nothing until asked, and with the connection gone nothing may load), and that
+    // piece keeps its own start.
     if (audio.readyState >= 1) audio.currentTime = at.time;
-    else audio.addEventListener('loadedmetadata', () => { audio.currentTime = at.time; }, { once: true });
+    else audio.addEventListener('loadedmetadata', () => { if (audio.src === url) audio.currentTime = at.time; }, { once: true });
     showTime(at.time, remote.dur || t.duration_s);
   }
   $('player').classList.remove('playing');
@@ -745,11 +760,12 @@ function castSync() {
       if (!current || current.id !== t.id) { current = t; keep('track', t.id); showNow(); renderTracks(); }
       if (m.playerState === P.IDLE && m.idleReason === chrome.cast.media.IdleReason.ERROR) {
         // The speaker could not load the piece. With "repeat one" it tries again some twenty times a second for as
-        // long as it is left, and the bar sits at 0:00; stop it once, and the page shows the piece paused.
+        // long as it is left, and the bar sits at 0:00; stop it once, and the page shows the piece paused, and why.
         remote.playing = false;
         if (remote.failedId !== m.mediaSessionId) {
           remote.failedId = m.mediaSessionId;
           m.stop(new chrome.cast.media.StopRequest(), () => {}, () => {});
+          showNow();
         }
       }
       if (m.playerState === P.IDLE && m.loadingItemId == null) {
@@ -793,6 +809,8 @@ function castLoad(t, from) {
   if (run && JSON.stringify(request).length > 30000) request = castRequest(t, from, null);
   const seq = ++remote.seq;
   Object.assign(remote, { loading: true, seekTo: null, seenId: null, sent: null, playing: true, at: { id: t.id, time: from }, dur: t.duration_s });
+  remote.failedId = null;   // a new queue: the bar no longer says the last one failed
+  remote.hold = false;
   const done = (m) => {
     castWatch(m);
     if (seq !== remote.seq) return;   // a later queue was sent meanwhile: only its answer counts
@@ -801,6 +819,8 @@ function castLoad(t, from) {
     keep('plan', plan);
     // Should a speaker not take the start from the request, it is sent as a seek.
     if (from > 3 && m && m.currentTime < 1) castSeekTo(m, from);
+    // A queue starts playing as soon as it is loaded, whatever was pressed while it was on its way.
+    if (remote.hold) { remote.hold = false; castPause(); }
     if (!castFading()) castUnfade(m);   // a volume the timer lowered and that could not be put back before
     castSync();
     castReplan(REPLAN_MS);              // the loop or the timer was changed while this was on its way
@@ -907,6 +927,7 @@ document.addEventListener('visibilitychange', () => { if (document.hidden && rem
 // now) send the column again from where the bar is.
 function castPlay() {
   const m = castMedia();
+  remote.hold = false;
   if (castTrack(m) && m.playerState !== chrome.cast.media.PlayerState.IDLE && remote.plan === castPlanKey() && !sleepAt) {
     remote.playing = true;
     m.play(new chrome.cast.media.PlayRequest(), () => {}, () => {});
@@ -926,6 +947,7 @@ function castPlay() {
 function castPause() {
   const m = castMedia();
   remote.playing = false;
+  if (remote.loading) remote.hold = true;   // the pause below reaches only the queue before the one on its way
   if (!castTrack(m)) { castUnfade(null); castSync(); return; }
   const back = () => castUnfade(m);
   m.pause(new chrome.cast.media.PauseRequest(), back, back);
