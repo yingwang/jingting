@@ -29,7 +29,13 @@ let note = '';                // why the piece in the bar stopped, when it could
 let sleepAt = 0;              // when the music stops by itself, ms since epoch; 0 when it does not
 let sleepIndex = 0;
 let held = true;              // stopped, with nothing to start it again by itself (not the pause between two pieces)
-let saving = false;
+// The columns being saved, each with the number of the piece it is fetching. Each column is saved on its own, so the
+// button stays live on another column meanwhile and speaks for that one.
+const saving = {};
+// The columns whose last save stopped short: 'full' when the browser had no room left, 'failed' when pieces could not
+// be fetched or kept. The button says so until the column is saved again.
+const stopped = {};
+let marks = 0;                // markSaved calls so far: only the latest writes to the page
 
 // Casting to a Chromecast, or a Google speaker or display. While a speaker is connected (remote.on) every control on
 // the page is sent to it and the phone stays silent; remote.at is where the speaker is, or was when it last said.
@@ -135,44 +141,73 @@ async function markSaved() {
   const button = $('saveMood');
   const here = inMood();
   if (!('caches' in window)) { button.hidden = true; return; }
-  const cache = await caches.open(AUDIO_CACHE);
+  // A call for the column left a moment ago, or from before a piece was saved, can finish after a later one; only the
+  // latest writes, so the marks and the button are those of the column on screen.
+  const seq = ++marks;
   let kept = 0;
-  for (const t of here) {
-    const hit = await cache.match(new URL(t.file, location.href).href);
-    const row = document.querySelector('.track[data-id="' + t.id + '"]');
-    if (row) row.classList.toggle('saved', !!hit);
-    if (hit) kept++;
+  try {
+    const cache = await caches.open(AUDIO_CACHE);
+    for (const t of here) {
+      const hit = await cache.match(new URL(t.file, location.href).href);
+      if (seq !== marks) return;
+      const row = document.querySelector('.track[data-id="' + t.id + '"]');
+      if (row) row.classList.toggle('saved', !!hit);
+      if (hit) kept++;
+    }
+  } catch (e) {
+    // The browser keeps nothing for this site: storage turned off for it, or a private window that refuses it.
+    kept = -1;
   }
-  if (saving) return;
+  if (seq !== marks) return;
+  const n = here.length, at = saving[mood], why = stopped[mood];
   const mb = Math.round(here.reduce((a, t) => a + (t.bytes || 0), 0) / 1048576);
-  button.disabled = false;
-  button.textContent = kept === here.length && here.length ? '已离线保存' : '离线保存这一栏（' + mb + ' MB）';
-  button.dataset.all = String(kept === here.length && here.length > 0);
+  const all = !at && kept === n && n > 0;
+  button.disabled = !!at;
+  button.dataset.all = String(all);
+  if (at) button.textContent = '正在保存 ' + at + ' / ' + n;
+  else if (kept < 0) button.textContent = '无法离线保存';
+  else if (all) button.textContent = '已离线保存';
+  else if (why === 'full') button.textContent = '空间不足，已保存 ' + kept + ' / ' + n;
+  else if (why) button.textContent = '已保存 ' + kept + ' / ' + n + '，点此继续';
+  else button.textContent = '离线保存这一栏（' + mb + ' MB）';
 }
 
 async function saveMood() {
-  if (saving || !('caches' in window)) return;
+  const m = mood, here = inMood();
+  if (saving[m] || !('caches' in window)) return;
   const button = $('saveMood');
   if (button.dataset.all === 'true') return;
-  saving = true;
+  saving[m] = 1;
+  delete stopped[m];
   button.disabled = true;
-  try { if (navigator.storage && navigator.storage.persist) await navigator.storage.persist(); } catch (e) {}
-  const cache = await caches.open(AUDIO_CACHE);
-  const here = inMood();
-  let done = 0;
-  for (const t of here) {
-    const url = new URL(t.file, location.href).href;
-    if (!(await cache.match(url))) {
-      button.textContent = '正在保存 ' + (done + 1) + ' / ' + here.length;
+  let failed = 0, full = false;
+  try {
+    try { if (navigator.storage && navigator.storage.persist) await navigator.storage.persist(); } catch (e) {}
+    const cache = await caches.open(AUDIO_CACHE);
+    for (let i = 0; i < here.length; i++) {
+      const url = new URL(here[i].file, location.href).href;
+      if (await cache.match(url)) continue;
+      saving[m] = i + 1;
+      if (mood === m) button.textContent = '正在保存 ' + (i + 1) + ' / ' + here.length;
       try {
         const res = await fetch(url, { cache: 'reload' });
         if (res.ok && res.status === 200) await cache.put(url, res);
-      } catch (e) { /* offline or full: the rest stay unsaved, and can be saved later */ }
+        else failed++;
+      } catch (e) {
+        // With no room left every further piece would be fetched whole only to be thrown away, so the save stops.
+        // Other failures, offline or a dropped connection, leave the rest to be tried: they fail at once or come through.
+        if (e && e.name === 'QuotaExceededError') { full = true; break; }
+        failed++;
+      }
+      markSaved();
     }
-    done++;
-    markSaved();
+  } catch (e) {
+    failed++;   // the cache could not be opened or read
+  } finally {
+    delete saving[m];
   }
-  saving = false;
+  if (full) stopped[m] = 'full';
+  else if (failed) stopped[m] = 'failed';
   markSaved();
 }
 
