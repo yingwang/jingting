@@ -25,8 +25,10 @@ let tracks = [];
 let mood = keep('mood') || 'focus';
 let loop = keep('loop') || 'list';
 let current = null;           // the track playing or last played
+let note = '';                // why the piece in the bar stopped, when it could not be loaded; '' otherwise
 let sleepAt = 0;              // when the music stops by itself, ms since epoch; 0 when it does not
 let sleepIndex = 0;
+let held = true;              // stopped, with nothing to start it again by itself (not the pause between two pieces)
 let saving = false;
 
 // Casting to a Chromecast, or a Google speaker or display. While a speaker is connected (remote.on) every control on
@@ -183,12 +185,21 @@ function play(t) {
   renderTracks();
 }
 
+// Play the piece in the bar. After a failed load the element does not fetch the same address again by itself, so it
+// is loaded afresh, from the start: the connection may be back.
+function resume() {
+  if (audio.error) audio.load();
+  audio.play().catch(() => {});
+}
+
 function showNow() {
   if (!current) return;
   $('player').hidden = false;
   $('nowTitle').textContent = current.title_zh;
   const status = castConnected() ? castStatusText() : '';
-  $('nowSub').textContent = current.composer_zh + ' · ' + current.performer + (status ? ' · ' + status : '');
+  // Why the piece stopped comes first, where a long list of performers cannot push it out of sight.
+  const why = !remote.on && audio.error ? note : '';
+  $('nowSub').textContent = (why ? why + ' · ' : '') + current.composer_zh + ' · ' + current.performer + (status ? ' · ' + status : '');
   // The introduction shows one line until pressed; a new piece starts folded again.
   const intro = $('nowIntro');
   if (intro.dataset.id !== current.id) {
@@ -212,25 +223,64 @@ function step(by) {
   const here = tracks.filter((t) => t.mood === current.mood);
   const i = here.findIndex((t) => t.id === current.id);
   const n = i + by;
-  if (n >= here.length) { if (loop === 'list') play(here[0]); return; }
+  // A press goes round the column at either end, whatever the loop: the loop decides only what follows a piece that
+  // ends by itself, and the end of a piece comes here past the last one only with 整栏循环.
+  if (n >= here.length) { play(here[0]); return; }
   if (n < 0) { play(here[here.length - 1]); return; }
   play(here[n]);
 }
 
 audio.addEventListener('ended', () => {
-  if (sleepIndex === SLEEPS.length) { stopSleep(); return; }   // "to the end of this piece"
-  if (loop === 'one') { audio.currentTime = 0; audio.play(); return; }
+  if (sleepIndex === SLEEPS.length) { held = true; stopSleep(); return; }   // "to the end of this piece"
+  if (loop === 'one') { audio.currentTime = 0; audio.play().catch(() => {}); return; }
   if (loop === 'once') {
     const here = tracks.filter((t) => t.mood === current.mood);
-    if (here[here.length - 1].id === current.id) return;
+    if (here[here.length - 1].id === current.id) { held = true; return; }
   }
   step(1);
 });
 audio.addEventListener('play', () => {
   if (remote.on) { audio.pause(); return; }   // while casting the phone never plays
+  sleepLapse();                               // before the first timeupdate, which would stop it at once
+  held = false;
+  if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'none';   // a failed load had declared it paused
   $('player').classList.add('playing');
 });
-audio.addEventListener('pause', () => { if (!remote.on) $('player').classList.remove('playing'); });
+// The pause at the end of a piece is not held: the next follows, and a timer that ran out meanwhile still stops it.
+audio.addEventListener('pause', () => { if (!audio.ended) held = true; if (!remote.on) $('player').classList.remove('playing'); });
+// A piece that cannot be loaded or decoded leaves the element neither paused nor ended, silent at 0:00, with
+// nothing to follow it. Offline, a piece that was never saved gives way to the next saved one in the column,
+// once round at most (only to its end with 放完即停), so that a column saved before newer pieces were added still
+// plays through. Otherwise it is paused, here and on the lock screen, and the bar says why.
+audio.addEventListener('error', async () => {
+  if (remote.on || audio.paused) return;   // not asked to play: the play button loads it afresh
+  const err = audio.error, t = current;
+  let why = '没能载入', next = null;
+  if (t && !navigator.onLine && 'caches' in window) {
+    try {
+      const cache = await caches.open(AUDIO_CACHE);
+      const kept = async (x) => !!(await cache.match(castUrl(x.file)));
+      if (!(await kept(t))) {
+        why = '未离线保存';
+        const here = tracks.filter((x) => x.mood === t.mood);
+        const i = here.indexOf(t);
+        for (let k = 1; k < here.length && !next; k++) {
+          if (loop === 'once' && i + k >= here.length) break;
+          const x = here[(i + k) % here.length];
+          if (await kept(x)) next = x;
+        }
+      }
+    } catch (e) { /* no cache to look in: it stops here */ }
+  }
+  if (audio.error !== err || remote.on || audio.paused) return;   // something else was pressed meanwhile
+  if (next) { play(next); return; }
+  audio.pause();
+  if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'paused';
+  note = why;
+  showNow();
+});
+// A new load, of this piece or another, starts afresh: what stopped the last one no longer holds.
+audio.addEventListener('loadstart', () => { if (note) { note = ''; showNow(); } });
 audio.addEventListener('timeupdate', () => {
   if (remote.on) return;
   $('timeNow').textContent = clock(audio.currentTime);
@@ -248,12 +298,14 @@ $('play').onclick = () => {
   if (!current) { const first = inMood()[0]; if (first) play(first); return; }
   if (remote.on) { if (remote.playing) castPause(); else castPlay(); return; }
   if (!audio.paused) audio.pause();
-  else if (!castRejoin()) audio.play();
+  else if (!castRejoin()) resume();
 };
-$('prev').onclick = () => {
+// Previous, on the page and on the lock screen alike: past the first five seconds, back to the start of the piece.
+function prev() {
   if (remote.on) { if (castTime() > 5) castSeek(0); else step(-1); return; }
   if (audio.currentTime > 5) audio.currentTime = 0; else step(-1);
-};
+}
+$('prev').onclick = prev;
 $('next').onclick = () => step(1);
 $('nowIntro').onclick = (e) => {
   const b = e.currentTarget;
@@ -289,7 +341,7 @@ function showSleep() {
   b.classList.toggle('on', sleepIndex > 0);
   if (sleepIndex === 0) b.textContent = '定时关闭';
   else if (sleepIndex === SLEEPS.length) b.textContent = '本曲放完';
-  else b.textContent = clock(Math.max(0, (sleepAt - Date.now()) / 1000)).replace(/:\d\d$/, '') + ' 分后关';
+  else b.textContent = Math.max(0, Math.ceil((sleepAt - Date.now()) / 60000)) + ' 分后关';   // rounded up: the last minute reads 1, not 0
 }
 $('sleep').onclick = () => {
   const i = (sleepIndex + 1) % (SLEEPS.length + 1);
@@ -309,12 +361,16 @@ function stopSleep() {
   if (remote.on) castPause(); else audio.pause();
   audio.volume = 1;
 }
-setInterval(() => { if (sleepAt && !remote.on) { if (audio.paused) showSleep(); else sleepTick(); } }, 1000);
+// A timer that ran out while the music was held is over: playing again is without it, at full volume.
+function sleepLapse() {
+  if (held && sleepAt && sleepAt <= Date.now()) { setSleep(0, 0); audio.volume = 1; }
+}
+setInterval(() => { if (sleepAt && !remote.on) { if (audio.paused) { sleepLapse(); showSleep(); } else sleepTick(); } }, 1000);
 
 if ('mediaSession' in navigator) {
-  navigator.mediaSession.setActionHandler('play', () => (remote.on ? castPlay() : castRejoin() || audio.play()));
+  navigator.mediaSession.setActionHandler('play', () => (remote.on ? castPlay() : castRejoin() || resume()));
   navigator.mediaSession.setActionHandler('pause', () => (remote.on ? castPause() : audio.pause()));
-  navigator.mediaSession.setActionHandler('previoustrack', () => step(-1));
+  navigator.mediaSession.setActionHandler('previoustrack', () => prev());
   navigator.mediaSession.setActionHandler('nexttrack', () => step(1));
 }
 
@@ -890,11 +946,13 @@ async function start() {
     return;
   }
   if (!MOODS.some((m) => m.key === mood)) mood = 'focus';
+  if (!LOOPS.some((l) => l.key === loop)) loop = 'list';
   renderMoods();
   showLoop();
   showSleep();
   const last = tracks.find((t) => t.id === keep('track'));
-  if (last) { current = last; audio.src = castUrl(last.file); showNow(); }
+  // The bar shows the piece's length at once: timeupdate, which otherwise fills it in, waits for play.
+  if (last) { current = last; audio.src = castUrl(last.file); showNow(); showTime(0, last.duration_s); }
   else if (inMood()[0]) {
     if (!('WebKitPlaybackTargetAvailabilityEvent' in window)) audio.preload = 'none';
     audio.src = castUrl(inMood()[0].file);
