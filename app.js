@@ -28,7 +28,12 @@ let current = null;           // the track playing or last played
 let note = '';                // why the piece in the bar stopped, when it could not be loaded; '' otherwise
 let sleepAt = 0;              // when the music stops by itself, ms since epoch; 0 when it does not
 let sleepIndex = 0;
-let held = true;              // stopped, with nothing to start it again by itself (not the pause between two pieces)
+// Whether the music is wanted is kept here rather than read from the element, which a browser may pause by itself as
+// a load fails. It is held once stopped by the listener, the timer or the page, or paused by the system (for a call,
+// say), but not in the pause between two pieces; a start lets go of it (see go and the play listener).
+let held = true;
+let lapsed = false;           // the timer ran out while held: a start the listener did not make is stopped
+let dir = 1;                  // the way the latest change of piece went: -1 after a step back, 1 after anything else
 // The columns being saved, each with the number of the piece it is fetching. Each column is saved on its own, so the
 // button stays live on another column meanwhile and speaks for that one.
 const saving = {};
@@ -265,20 +270,31 @@ async function tidy() {
   } catch (e) { /* nothing more is removed; the next visit looks again */ }
 }
 
-function play(t) {
+function play(t, way) {
   current = t;
+  dir = way < 0 ? -1 : 1;
   keep('track', t.id);
   if (remote.on) castLoad(t, 0);
-  else { remote.lost = false; audio.preload = 'metadata'; audio.src = castUrl(t.file); audio.play().catch(() => {}); }
+  else { remote.lost = false; audio.preload = 'metadata'; audio.src = castUrl(t.file); go(); }
   showNow();
   markCurrent();
+}
+
+// The page starts the element here and nowhere else, letting go of the hold first, so that a start made while the
+// music is still held is known to be the system's (see the play listener). A start from here while held is the
+// listener playing again, and a timer that ran out meanwhile is over.
+function go() {
+  sleepLapse();
+  held = false;
+  lapsed = false;
+  audio.play().catch(() => {});
 }
 
 // Play the piece in the bar. After a failed load the element does not fetch the same address again by itself, so it
 // is loaded afresh, from the start: the connection may be back.
 function resume() {
   if (audio.error) audio.load();
-  audio.play().catch(() => {});
+  go();
 }
 
 function showNow() {
@@ -315,14 +331,14 @@ function step(by) {
   const n = i + by;
   // A press goes round the column at either end, whatever the loop: the loop decides only what follows a piece that
   // ends by itself, and the end of a piece comes here past the last one only with 整栏循环.
-  if (n >= here.length) { play(here[0]); return; }
-  if (n < 0) { play(here[here.length - 1]); return; }
-  play(here[n]);
+  if (n >= here.length) { play(here[0], by); return; }
+  if (n < 0) { play(here[here.length - 1], by); return; }
+  play(here[n], by);
 }
 
 audio.addEventListener('ended', () => {
   if (sleepIndex === SLEEPS.length) { held = true; stopSleep(); return; }   // "to the end of this piece"
-  if (loop === 'one') { audio.currentTime = 0; audio.play().catch(() => {}); return; }
+  if (loop === 'one') { audio.currentTime = 0; go(); return; }
   if (loop === 'once') {
     const here = tracks.filter((t) => t.mood === current.mood);
     if (here[here.length - 1].id === current.id) { held = true; return; }
@@ -331,19 +347,34 @@ audio.addEventListener('ended', () => {
 });
 audio.addEventListener('play', () => {
   if (remote.on) { audio.pause(); return; }   // while casting the phone never plays
-  sleepLapse();                               // before the first timeupdate, which would stop it at once
-  held = false;
+  // Started while held, so not by the page: the system resuming it by itself, when a call ends, say. If the timer ran
+  // out meanwhile (noticed only now if the page's clock was asleep) it is stopped at once. Played on a speaker through
+  // the element (Remote Playback, AirPlay), it is the listener pressing play there.
+  if (held) {
+    sleepLapse();
+    if (lapsed && !castConnected()) { audio.pause(); return; }
+    held = false;
+    lapsed = false;
+  }
   if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'none';   // a failed load had declared it paused
   showPlaying(true);
 });
-// The pause at the end of a piece is not held: the next follows, and a timer that ran out meanwhile still stops it.
-audio.addEventListener('pause', () => { if (!audio.ended) held = true; if (!remote.on) showPlaying(false); });
-// A piece that cannot be loaded or decoded leaves the element neither paused nor ended, silent at 0:00, with
-// nothing to follow it. Offline, a piece that was never saved gives way to the next saved one in the column,
-// once round at most (only to its end with 放完即停), so that a column saved before newer pieces were added still
-// plays through. Otherwise it is paused, here and on the lock screen, and the bar says why.
+// A pause the page did not make holds the music too: the system's, for a call, during which a failed load must not
+// start the next piece. Not the pause at the end of a piece (the next follows, and a timer that ran out meanwhile
+// still stops it), nor one that comes with a failed load (the error listener decides), nor one reported only after the
+// element was started again.
+audio.addEventListener('pause', () => {
+  if (!audio.paused) return;
+  if (!audio.ended && !audio.error) held = true;
+  if (!remote.on) showPlaying(false);
+});
+// A piece that cannot be loaded or decoded is left silent at 0:00 with nothing to follow it. Chrome pauses the element
+// as it reports this, where the standard leaves it playing, so whether to go on is read from held. Offline, a piece
+// that was never saved gives way to the next saved one in the column, the way the listener was going and once round
+// at most (forwards only to the end with 放完即停), so that a column saved before newer pieces were added still plays
+// through and previous still gets past it. Otherwise it is paused, here and on the lock screen, and the bar says why.
 audio.addEventListener('error', async () => {
-  if (remote.on || audio.paused) return;   // not asked to play: the play button loads it afresh
+  if (remote.on || held) return;   // not asked to play: the play button loads it afresh
   const err = audio.error, t = current;
   let why = '没能载入', next = null;
   if (t && !navigator.onLine && 'caches' in window) {
@@ -355,16 +386,18 @@ audio.addEventListener('error', async () => {
         const here = tracks.filter((x) => x.mood === t.mood);
         const i = here.indexOf(t);
         for (let k = 1; k < here.length && !next; k++) {
-          if (loop === 'once' && i + k >= here.length) break;
-          const x = here[(i + k) % here.length];
+          if (dir > 0 && loop === 'once' && i + k >= here.length) break;
+          const x = here[(i + dir * k + here.length) % here.length];
           if (await kept(x)) next = x;
         }
       }
     } catch (e) { /* no cache to look in: it stops here */ }
   }
-  if (audio.error !== err || remote.on || audio.paused) return;   // something else was pressed meanwhile
-  if (next) { play(next); return; }
+  if (audio.error !== err || current !== t || remote.on || held) return;   // something else was pressed meanwhile
+  if (next) { play(next, dir); return; }
+  held = true;
   audio.pause();
+  showPlaying(false);   // a browser that paused it as the load failed may not have said so
   if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'paused';
   note = why;
   showNow();
@@ -389,7 +422,7 @@ $('seek').addEventListener('change', (e) => { if (remote.on) castSeek(remote.dur
 $('play').onclick = () => {
   if (!current) { const first = inMood()[0]; if (first) play(first); return; }
   if (remote.on) { if (remote.playing) castPause(); else castPlay(); return; }
-  if (!audio.paused) audio.pause();
+  if (!audio.paused) { held = true; audio.pause(); }
   else if (!castRejoin()) resume();
 };
 // Previous, on the page and on the lock screen alike: past the first five seconds, back to the start of the piece.
@@ -454,6 +487,7 @@ function showSleep() {
 $('sleep').onclick = () => {
   const i = (sleepIndex + 1) % (SLEEPS.length + 1);
   setSleep(i, i > 0 && i < SLEEPS.length ? Date.now() + SLEEPS[i] * 60000 : 0);
+  lapsed = false;
   audio.volume = 1;
   if (remote.on) { castUnfade(); castReplan(REPLAN_MS); }
 };
@@ -466,18 +500,21 @@ function sleepTick() {
 }
 function stopSleep() {
   setSleep(0, 0);       // cleared first: pausing the speaker looks at the timer again
-  if (remote.on) castPause(); else audio.pause();
+  if (remote.on) castPause(); else { held = true; audio.pause(); }
   audio.volume = 1;
 }
-// A timer that ran out while the music was held is over: playing again is without it, at full volume.
+// A timer that ran out while the music was held is over: playing again is without it, at full volume. Until the
+// listener plays again or sets a timer, the music is not to start by itself either (see the play listener).
 function sleepLapse() {
-  if (held && sleepAt && sleepAt <= Date.now()) { setSleep(0, 0); audio.volume = 1; }
+  if (held && sleepAt && sleepAt <= Date.now()) { setSleep(0, 0); audio.volume = 1; lapsed = true; }
 }
 setInterval(() => { if (sleepAt && !remote.on) { if (audio.paused) { sleepLapse(); showSleep(); } else sleepTick(); } }, 1000);
 
 if ('mediaSession' in navigator) {
   navigator.mediaSession.setActionHandler('play', () => (remote.on ? castPlay() : castRejoin() || resume()));
-  navigator.mediaSession.setActionHandler('pause', () => (remote.on ? castPause() : audio.pause()));
+  navigator.mediaSession.setActionHandler('pause', () => {
+    if (remote.on) castPause(); else { held = true; audio.pause(); }
+  });
   navigator.mediaSession.setActionHandler('previoustrack', () => prev());
   navigator.mediaSession.setActionHandler('nexttrack', () => step(1));
 }
@@ -697,6 +734,7 @@ function castBegin(session, resumed) {
     const [i, until] = (keep('sleep') || '').split(' ').map(Number);
     if (i > 0 && i <= SLEEPS.length && until > Date.now()) setSleep(i, i === SLEEPS.length ? 0 : until);
   }
+  held = true;
   audio.pause();
   audio.volume = 1;
   updateCastButtons();
@@ -802,7 +840,7 @@ function castSync() {
       remote.at = { id: t.id, time: remote.seekTo !== null ? remote.seekTo : m.getEstimatedTime() };
       remote.dur = m.media.duration || t.duration_s;
       remote.playing = m.playerState === P.PLAYING || m.playerState === P.BUFFERING || m.loadingItemId != null;
-      if (!current || current.id !== t.id) { current = t; keep('track', t.id); showNow(); markCurrent(); }
+      if (!current || current.id !== t.id) { current = t; dir = 1; keep('track', t.id); showNow(); markCurrent(); }
       if (m.playerState === P.IDLE && m.idleReason === chrome.cast.media.IdleReason.ERROR) {
         // The speaker could not load the piece. With "repeat one" it tries again some twenty times a second for as
         // long as it is left, and the bar sits at 0:00; stop it once, and the page shows the piece paused, and why.
