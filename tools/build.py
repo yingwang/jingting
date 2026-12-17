@@ -11,8 +11,9 @@ there is one, to fetch a fifth as much. Each becomes audio/<id>.m4a, AAC at 96 k
 brought to one level so no piece is suddenly louder than the one before. tools/built.json keeps a fingerprint of
 what each audio file was made from, and a piece is fetched and converted again only when that has changed or its
 file is missing or unreadable. Entries marked "excluded" (looked at and not taken) are passed over.
-Before anything is fetched or written it makes sure ffmpeg and ffprobe work, and a run in which any piece could not
-be made says which and why and leaves data/catalog.json and credits.html as they were.
+Before anything is fetched or written it makes sure ffmpeg and ffprobe work and that every source page is given as
+an https address, and a run in which any piece could not be made, or came out too large for a speaker to be given,
+says which and why and leaves data/catalog.json and credits.html as they were.
 Each piece's short introduction, intro_zh, is taken from the catalogue given, or else kept from the site's own.
 The encoder is Apple's aac_at where ffmpeg has it and ffmpeg's own aac elsewhere; the "tp" values were set by
 measuring aac_at's output, so a piece made with aac is worth checking for peaks.
@@ -27,6 +28,9 @@ FFMPEG = os.environ.get('FFMPEG') or shutil.which('ffmpeg') or 'ffmpeg'
 FFPROBE = os.environ.get('FFPROBE') or shutil.which('ffprobe') or 'ffprobe'
 # How every piece is encoded, apart from the encoder itself, which encoder() chooses.
 ENCODE = ['-vn', '-ac', '2', '-ar', '44100', '-b:a', '96k', '-movflags', '+faststart']
+# A speaker is given its files from jsDelivr (CAST_ROOT in app.js), which serves none over 20 MB, taken here as the
+# smaller of the two things that can mean. At 96 kb/s that is a little under half an hour.
+CAST_LIMIT = 20 * 1000 * 1000
 
 COMPOSERS_ZH = {
     'Bach': '巴赫', 'Johann Sebastian Bach': '巴赫', 'Satie': '萨蒂', 'Erik Satie': '萨蒂',
@@ -223,6 +227,12 @@ def main(chosen):
     if fault:
         print('stopped before fetching, making or writing anything:', fault)
         return 1
+    # A source page becomes a link on the credits page and is opened by the apps, so only a web address is taken.
+    odd = [t['id'] for t in items if t.get('page_url') and not t['page_url'].startswith('https://')]
+    if odd:
+        print('stopped before fetching, making or writing anything: page_url is not an https address for',
+              ' '.join(odd))
+        return 1
     try:
         before = {t['id']: t for t in json.load(open(os.path.join(ROOT, 'data', 'catalog.json')))}
     except (OSError, ValueError):
@@ -238,18 +248,23 @@ def main(chosen):
         tid = item['id']
         dest = os.path.join(ROOT, 'audio', tid + '.m4a')
         dur = duration(dest) if built.get(tid) == mark(item) else None
-        if not dur:
-            print('make', tid)
-            try:
+        try:
+            if not dur:
+                print('make', tid)
                 make(item, dest)
                 built[tid] = mark(item)
                 save(built)
                 dur = duration(dest)
                 if not dur: raise RuntimeError('ffprobe reads no length from the new file')
-            except Exception as e:
-                print('  not made:', tid + ':', e)
-                failed.append('%s: %s' % (tid, e))
-                continue
+            # Such a file would play on the site and in the apps and fail only when sent to a speaker, with nothing
+            # to say why, so it is turned down here. It stays as made and is not made again until its input changes.
+            size = os.path.getsize(dest)
+            if size > CAST_LIMIT:
+                raise RuntimeError('its file is %d bytes, and a speaker can be given none over %d' % (size, CAST_LIMIT))
+        except Exception as e:
+            print('  not made:', tid + ':', e)
+            failed.append('%s: %s' % (tid, e))
+            continue
         out.append({
             'id': tid, 'mood': item['mood'],
             'composer': item['composer'], 'composer_zh': COMPOSERS_ZH.get(item['composer'], item['composer']),
