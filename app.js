@@ -45,6 +45,14 @@ const saving = {};
 // The columns whose last save stopped short: 'full' when the browser had no room left, 'failed' when pieces could not
 // be fetched or kept. The button says so until the column is saved again.
 const stopped = {};
+// The columns whose saved copies are being removed; and while a press offers to remove them, the offer: the column,
+// when it was made, its timer. A second press no sooner than ASK_MS_MIN and within ASK_MS removes them (see saveMood).
+const removing = {};
+let asking = null;            // { mood, at, timer } or null
+const ASK_MS = 3000, ASK_MS_MIN = 500;
+// Recordings the listener removed in this visit and has not saved again: a new copy fetched meanwhile by renew is not
+// kept (see renew).
+const unsaved = new Set();
 let marks = 0;                // markSaved calls so far: only the latest writes to the page
 
 // Casting to a Chromecast, or a Google speaker or display. While a speaker is connected (remote.on) every control on
@@ -203,11 +211,13 @@ async function markSaved() {
   const n = here.length, at = saving[mood], why = stopped[mood];
   const mb = Math.round(here.reduce((a, t) => a + (t.bytes || 0), 0) / 1048576);
   const all = !at && kept === n && n > 0;
+  if (asking && (asking.mood !== mood || !all)) { clearTimeout(asking.timer); asking = null; }
   button.disabled = !!at;
   button.dataset.all = String(all);
+  button.dataset.mood = mood;
   if (at) button.textContent = '正在保存 ' + at + ' / ' + n;
   else if (kept < 0) button.textContent = '无法离线保存';
-  else if (all) button.textContent = '已离线保存';
+  else if (all) button.textContent = asking ? askText(mood) : '已离线保存';
   else if (why === 'full') button.textContent = '空间不足，已保存 ' + kept + ' / ' + n;
   else if (why) button.textContent = '已保存 ' + kept + ' / ' + n + '，点此继续';
   else button.textContent = '离线保存这一栏（' + mb + ' MB）';
@@ -215,9 +225,21 @@ async function markSaved() {
 
 async function saveMood() {
   const m = mood, here = inMood();
-  if (saving[m] || !('caches' in window)) return;
+  if (saving[m] || removing[m] || !('caches' in window)) return;
   const button = $('saveMood');
-  if (button.dataset.all === 'true') return;
+  if (asking && asking.mood === m) {
+    if (Date.now() - asking.at < ASK_MS_MIN) return;    // the second half of a double click
+    clearTimeout(asking.timer);
+    asking = null;
+    unsave(m);
+    return;
+  }
+  if (button.dataset.all === 'true') {
+    if (button.dataset.mood !== m) return;              // the button still shows the column left a moment ago
+    asking = { mood: m, at: Date.now(), timer: setTimeout(() => { asking = null; markSaved(); }, ASK_MS) };
+    button.textContent = askText(m);
+    return;
+  }
   saving[m] = 1;
   delete stopped[m];
   button.disabled = true;
@@ -232,7 +254,7 @@ async function saveMood() {
       if (mood === m) button.textContent = '正在保存 ' + (i + 1) + ' / ' + here.length;
       try {
         const res = await fetch(url, { cache: 'reload' });
-        if (res.ok && res.status === 200) await cache.put(url, res);
+        if (res.ok && res.status === 200) { unsaved.delete(url); await cache.put(url, res); }
         else failed++;
       } catch (e) {
         // With no room left every further piece would be fetched whole only to be thrown away, so the save stops.
@@ -252,12 +274,39 @@ async function saveMood() {
   markSaved();
 }
 
+// Removes the listener's saved copies of a column: only this site's audio/ in its own audio cache (other sites share
+// the origin and its caches), and not a recording another column lists. The piece in the player goes too: online it
+// plays on from the network; offline it stops where its copy ran out, as an unsaved piece does. A delete that fails
+// leaves that copy, and the column shows as saved in part.
+async function unsave(m) {
+  const own = new URL('audio/', location.href).href;
+  const urls = removable(tracks, m).map((t) => new URL(t.file, location.href).href).filter((u) => u.startsWith(own));
+  urls.forEach((u) => unsaved.add(u));                // before any await: see renew
+  removing[m] = true;
+  try {
+    const cache = await caches.open(AUDIO_CACHE);
+    await Promise.all(urls.map((u) => cache.delete(u).catch(() => false)));
+  } catch (e) { /* the cache could not be opened: nothing was removed */ }
+  delete removing[m];
+  delete stopped[m];   // what an earlier save ran into no longer holds
+  markSaved();
+}
+
 // A saved copy of another length than the catalogue gives its file: the recording has been made again since. A copy
 // or a catalogue that gives no length says nothing.
 function remade(hit, bytes) {
   const n = Number(hit.headers.get('Content-Length'));
   return Number.isInteger(bytes) && bytes > 0 && Number.isInteger(n) && n > 0 && n !== bytes;
 }
+
+// The pieces whose saved copies go when column m is removed: its own, less any recording another column also lists,
+// which that column still needs. And their size in MB, as the save button gives a column's.
+function removable(list, m) {
+  const elsewhere = new Set(list.filter((t) => t.mood !== m).map((t) => t.file));
+  return list.filter((t) => t.mood === m && !elsewhere.has(t.file));
+}
+function mbOf(list) { return Math.round(list.reduce((a, t) => a + (t.bytes || 0), 0) / 1048576); }
+function askText(m) { return '移除离线（' + mbOf(removable(tracks, m)) + ' MB）？'; }
 
 // A recording made again keeps its name, so the copy saved before would go on being played, with a connection or
 // without, and nothing would show that it is the old one. Such a copy is replaced once the new file has arrived whole
@@ -283,7 +332,9 @@ async function renew(old) {
       }
       const body = await res.blob();
       if (body.size !== bytes || audio.src === url) continue;
+      if (unsaved.has(url)) continue;                       // removed by the listener meanwhile
       await cache.put(url, new Response(body, { headers: res.headers }));
+      if (unsaved.has(url)) await cache.delete(url);        // removed while it was being written
     }
   } catch (e) {
     // What was not replaced stays as it was, to be tried again at a later look or visit.
@@ -1217,6 +1268,8 @@ function castUnfade(m) {
 }
 
 $('saveMood').onclick = saveMood;
+// A held key presses once: a repeat would confirm a removal the listener did not choose.
+$('saveMood').addEventListener('keydown', (e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault(); });
 
 async function start() {
   try {
