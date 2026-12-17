@@ -1,11 +1,11 @@
 'use strict';
 // The page itself is kept so the site opens without a connection; a column's music is kept
 // when the listener saves it, and then played from here, a part at a time as the player asks.
-// The page's files are kept as one version, so that a page opened from the kept copy never runs a script written for
-// another. They are written only all together: at install, and by a renewal some seconds after a page is opened, which
-// asks the server for every file afresh and keeps them only when all came back. A deploy that changes a page file
-// therefore needs no new SHELL name: the first visit after it renews the copy. Taking a file out of SHELL_FILES does
-// need one, or the old copy of that file would stay and still be given.
+// The page's files are kept as one version, so that a page opened from the kept copy has the script, styles and
+// catalogue written for it. They are written only all together: at install, and by a renewal some seconds after a
+// page is opened, which asks the server for every file afresh and keeps them only when all came back. A deploy that
+// changes a page file therefore needs no new SHELL name: the first visit after it renews the copy. Taking a file out
+// of SHELL_FILES does need one, or the old copy of that file would stay and still be given.
 const SHELL = 'jingting-shell-v6';
 // The music keeps its first name: the page opens it by that name, and the listener's saved columns are in it.
 const AUDIO = 'audio-v1';
@@ -17,6 +17,8 @@ const outdated = (k) => k !== SHELL && (OLD.includes(k) || k.startsWith('jingtin
 const WAIT_MS = 3000;
 // How long after a page is answered the kept copy is renewed: by then a page given the copy has asked for its files.
 const RENEW_MS = 10000;
+// How long a renewal may wait for its files before it is given up.
+const GIVE_UP_MS = 30000;
 const SHELL_FILES = [
   './', 'index.html', 'styles.css', 'app.js', 'credits.html', 'data/catalog.json',
   'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png',
@@ -111,14 +113,24 @@ function renewSoon() {
 }
 
 // Every file is asked of the server afresh ('no-cache' has the browser check what it holds), and addAll writes them in
-// one go only when all came back ok. A renewal that fails, is stopped, or whose worker is stopped leaves the copy whole
-// as it was, and the next page opened tries again.
+// one go only when all came back ok. A renewal that fails, is stopped or given up, or whose worker is stopped, leaves
+// the copy whole as it was, and a page opened after it tries again.
 async function renew() {
   while (Date.now() < due) await pause(due - Date.now());
   const ask = new AbortController();
   stop = ask;
   const c = await caches.open(SHELL);
-  await c.addAll(SHELL_FILES.map((u) => new Request(u, { cache: 'no-cache', signal: ask.signal })));
+  const all = c.addAll(SHELL_FILES.map((u) => new Request(u, { cache: 'no-cache', signal: ask.signal })));
+  all.catch(() => {});   // its failure is met below, or comes after the renewal was given up
+  // A request that neither ends nor fails would keep every later renewal waiting behind this one. After a while the
+  // renewal is given up: its requests are stopped where the browser lets them be, and it is over either way.
+  let timer;
+  const late = new Promise((done) => { timer = setTimeout(() => done(true), GIVE_UP_MS); });
+  try {
+    if (await Promise.race([all, late])) ask.abort();
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 // A renewal stopped while its files are coming writes nothing and ends at once. One that has them all may be writing
