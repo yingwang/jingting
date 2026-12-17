@@ -44,11 +44,14 @@ self.addEventListener('fetch', (e) => {
   if (url.origin !== location.origin) return;
   if (url.pathname.includes('/audio/')) { e.respondWith(audio(req)); return; }
   if (req.mode !== 'navigate') { e.respondWith(file(e.clientId, req)); return; }
+  // A page is being opened: the renewal is put off, and one already asking for its files is stopped, so that no
+  // request of the page waits in the browser's cache behind a renewal's request for the same file.
+  const over = hold();
   const answer = shell(e, req);
   e.respondWith(answer);
   // Each page opened renews the kept copy a while after it is answered. waitUntil is asked now, while the event still
   // allows it, and keeps the worker alive until the renewal is over.
-  e.waitUntil(answer.catch(() => {}).then(renewSoon));
+  e.waitUntil(answer.catch(() => {}).then(() => over).then(renewSoon));
 });
 
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
@@ -91,8 +94,9 @@ function remember(id) {
   if (remembered.size > 20) remembered.delete(remembered.values().next().value);
 }
 
-// Before a page is given the kept copy, a renewal under way is stopped and the next one put off, so that the copy does
-// not change while the page asks for its files; the page is remembered by the id its requests will carry.
+// Before a page is given the kept copy, a renewal under way is stopped and waited for, and the next one put off, so
+// that the copy does not change while the page asks for its files; the page is remembered by the id its requests will
+// carry.
 async function given(req, id) {
   await hold();
   const hit = await kept(req);
@@ -133,20 +137,22 @@ async function renew() {
   }
 }
 
-// A renewal stopped while its files are coming writes nothing and ends at once. One that has them all may be writing
-// already, which cannot be stopped, so the page waits for it to end and reads the copy as written. The wait is bounded
-// for a browser that lets addAll run on after the stop; the page then has the copy as it stands.
-async function hold() {
+// Puts the renewal off and stops one under way. Stopped while its files are coming, it writes nothing and ends at
+// once. One that has them all may be writing already, which cannot be stopped, so what is returned waits for it to
+// end, and a page given the kept copy after that reads it as written. The wait is bounded for a browser that lets
+// addAll run on after the stop; the page then has the copy as it stands.
+function hold() {
   due = Date.now() + RENEW_MS;
-  if (!stop) return;
+  if (!stop) return null;
   stop.abort();
-  await Promise.race([renewal, pause(WAIT_MS)]);
+  return Promise.race([renewal, pause(WAIT_MS)]);
 }
 
 async function audio(req) {
   const cache = await caches.open(AUDIO);
   const hit = await cache.match(req.url);
-  if (!hit) return fetch(req);
+  // Not kept: the network's answer, and its failure as a failure of the request rather than a fault of the worker's.
+  if (!hit) return fetch(req).catch(() => Response.error());
   const range = req.headers.get('range');
   if (!range) {
     const headers = new Headers(hit.headers);
