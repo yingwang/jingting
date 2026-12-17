@@ -34,6 +34,11 @@ let sleepIndex = 0;
 let held = true;
 let lapsed = false;           // the timer ran out while held: a start the listener did not make is stopped
 let dir = 1;                  // the way the latest change of piece went: -1 after a step back, 1 after anything else
+// A piece that had begun to play when its connection broke: at, the place it had got to, where it is taken up again;
+// tries, the times the page has loaded it again by itself; back, set once a new load is at that place. Null until
+// then, and again once it has played on from there or another piece is chosen.
+let broke = null;
+const AGAIN_MS = [300, 1500, 4000];   // the waits before those loads
 // The columns being saved, each with the number of the piece it is fetching. Each column is saved on its own, so the
 // button stays live on another column meanwhile and speaks for that one.
 const saving = {};
@@ -274,6 +279,7 @@ async function tidy() {
 function play(t, way) {
   current = t;
   dir = way < 0 ? -1 : 1;
+  broke = null;
   keep('track', t.id);
   if (remote.on) castLoad(t, 0);
   else { remote.lost = false; audio.preload = 'metadata'; audio.src = castUrl(t.file); go(); }
@@ -292,7 +298,8 @@ function go() {
 }
 
 // Play the piece in the bar. After a failed load the element does not fetch the same address again by itself, so it
-// is loaded afresh, from the start: the connection may be back.
+// is loaded afresh: the connection may be back. It starts from the beginning, or where its connection broke if it
+// had begun (see the loadedmetadata listener).
 function resume() {
   if (audio.error) audio.load();
   go();
@@ -338,6 +345,7 @@ function step(by) {
 }
 
 audio.addEventListener('ended', () => {
+  broke = null;   // it got through: a connection that broke on the way is behind it
   // Stopped already as the piece ran out, by the timer in its last instant or by a pause at its very end: nothing
   // follows. (The pause a browser reports at the end of a piece is not held.)
   if (held) return;
@@ -378,11 +386,32 @@ audio.addEventListener('pause', () => {
 // at most (forwards only to the end with 放完即停), so that a column saved before newer pieces were added still plays
 // through and previous still gets past it. Otherwise it is paused, here and on the lock screen, and the bar says why.
 audio.addEventListener('error', async () => {
-  if (remote.on || held) return;   // not asked to play: the play button loads it afresh
+  if (remote.on) return;
   const err = audio.error, t = current;
+  const begun = audio.currentTime > 0;
+  if (begun) broke = err.code === 2 ? { at: audio.currentTime, tries: broke ? broke.tries : 0, back: false } : null;   // 2: the network
+  if (held) return;   // not asked to play: the play button loads it afresh
   // A piece that had begun to play was not reached just now: whichever way the listener came, what follows it lies
-  // ahead. And where a failed load leaves the element playing, a pause during the search below is seen by this.
-  const way = audio.currentTime > 0 ? 1 : dir, going = !audio.paused;
+  // ahead. And where a failed load leaves the element playing, a pause during the waits below is seen by this.
+  const way = begun || broke ? 1 : dir, going = !audio.paused;
+  // Its connection broke part of the way through. A browser takes a broken connection up again by itself, but not when
+  // the answer came through the service worker, as every piece's does here; so the page loads the piece again where it
+  // stopped, a few times, before it gives up. Not while offline, where a saved piece can follow at once, and not on a
+  // speaker reached through the element.
+  if (broke && navigator.onLine && !castConnected() && broke.tries < AGAIN_MS.length) {
+    const b = broke, ms = AGAIN_MS[b.tries++], from = Date.now();
+    await new Promise((done) => setTimeout(done, ms));
+    if (audio.error !== err || current !== t || remote.on || held || broke !== b) return;   // something else was pressed meanwhile
+    // Not into a call (a pause during the wait was the system's), and not when the wait ended long after it should
+    // have, the page having been put to sleep: music starting by itself then would come from nowhere.
+    if (!(going && audio.paused) && Date.now() - from < ms + 3000) {
+      sleepTick();   // the timer may have run out during the wait, and stops the music here
+      if (held) return;
+      audio.load();
+      go();
+      return;
+    }
+  }
   let why = '没能载入', next = null;
   if (t && !navigator.onLine && 'caches' in window) {
     try {
@@ -411,20 +440,37 @@ audio.addEventListener('error', async () => {
   if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'paused';
   note = why;
   showNow();
+  if (broke) showTime(broke.at, audio.duration || t.duration_s);   // where the play button takes it up
+});
+// A piece loaded again after its connection broke goes on from where it had got to.
+audio.addEventListener('loadedmetadata', () => {
+  if (broke && !remote.on) { audio.currentTime = broke.at; broke.back = true; }
 });
 // A new load, of this piece or another, starts afresh: what stopped the last one no longer holds.
 audio.addEventListener('loadstart', () => { if (note) { note = ''; showNow(); } });
 audio.addEventListener('timeupdate', () => {
   if (remote.on) return;
-  const all = audio.duration || (current && current.duration_s);
-  $('timeNow').textContent = clock(audio.currentTime);
-  $('timeAll').textContent = clock(all);
-  if (audio.duration) $('seek').value = String(Math.round(1000 * audio.currentTime / audio.duration));
-  $('seek').setAttribute('aria-valuetext', spoken(audio.currentTime) + '，共 ' + spoken(all));
+  // Played on well past the place where the connection broke: that break is over, and another is met afresh.
+  if (broke && broke.back && audio.currentTime > broke.at + 10) broke = null;
+  // While a piece is being loaded again the bar keeps the place it will go on from, not the element's 0:00.
+  if (!broke || broke.back) {
+    const all = audio.duration || (current && current.duration_s);
+    $('timeNow').textContent = clock(audio.currentTime);
+    $('timeAll').textContent = clock(all);
+    if (audio.duration) $('seek').value = String(Math.round(1000 * audio.currentTime / audio.duration));
+    $('seek').setAttribute('aria-valuetext', spoken(audio.currentTime) + '，共 ' + spoken(all));
+  }
   sleepTick();
 });
 $('seek').addEventListener('input', (e) => {
   if (remote.on) { castDrag(Number(e.target.value) / 1000); return; }
+  // Dragged while the piece waits to be loaded again: the place it will go on from moves.
+  if (broke && !broke.back) {
+    const all = audio.duration || current.duration_s;
+    broke.at = all * Number(e.target.value) / 1000;
+    showTime(broke.at, all);
+    return;
+  }
   if (audio.duration) audio.currentTime = audio.duration * Number(e.target.value) / 1000;
 });
 // While casting, a seek is sent once, when the thumb is let go.
@@ -438,7 +484,7 @@ $('play').onclick = () => {
 // Previous, on the page and on the lock screen alike: past the first five seconds, back to the start of the piece.
 function prev() {
   if (remote.on) { if (castTime() > 5) castSeek(0); else step(-1); return; }
-  if (audio.currentTime > 5) audio.currentTime = 0; else step(-1);
+  if (audio.currentTime > 5) { audio.currentTime = 0; broke = null; } else step(-1);
 }
 $('prev').onclick = prev;
 $('next').onclick = () => step(1);
@@ -737,7 +783,7 @@ function castBegin(session, resumed) {
     on: true, session, device, loading: false, seq: remote.seq + 1, seekTo: null, seenId: null, topId: -1,
     dragging: false, fadeFrom: resumed ? remote.fadeFrom : null, sent: null, noFade: false, shown: null,
     playing: false, plan: keep('plan'), recheck: resumed, lost: false, failedId: null, hold: false,
-    at: current ? { id: current.id, time: audio.currentTime || 0 } : null,
+    at: current ? { id: current.id, time: (audio.error && broke ? broke.at : audio.currentTime) || 0 } : null,
   });
   castUi.sdkConnecting = false;
   if (resumed && !sleepIndex) {
@@ -745,6 +791,7 @@ function castBegin(session, resumed) {
     if (i > 0 && i <= SLEEPS.length && until > Date.now()) setSleep(i, i === SLEEPS.length ? 0 : until);
   }
   held = true;
+  broke = null;
   audio.pause();
   audio.volume = 1;
   updateCastButtons();
