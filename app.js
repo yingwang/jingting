@@ -537,7 +537,10 @@ function prev() {
   // it before the piece plays, so it is put at the start here.
   if (broke && !broke.back) showTime(0, audio.duration || current.duration_s);
   broke = null;
-  audio.currentTime = 0;
+  // A piece whose load failed stays silent until it is loaded again: now, if the music is wanted, which also ends a
+  // wait to load it where it broke; otherwise the play button does it.
+  if (audio.error && !held) resume();
+  else audio.currentTime = 0;
 }
 $('prev').onclick = prev;
 $('next').onclick = () => step(1);
