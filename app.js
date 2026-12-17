@@ -257,8 +257,9 @@ async function tidy() {
     const known = listed(tracks);
     let gone = (await cache.keys()).filter((r) => r.url.startsWith(own) && !known.has(r.url));
     if (!gone.length) return;
-    // The query is this visit's own. When the network fails or is slow the service worker gives its kept copy, which
-    // still carries the address it was first fetched by; an answer under this address came from the network.
+    // The query is this visit's own. A page opened from the service worker's kept copy, or one whose request fails or
+    // meets an error, is given the kept catalogue, which still carries the address it was first fetched by; an answer
+    // under this address came from the network.
     const url = new URL('data/catalog.json?fresh=' + Date.now(), location.href).href;
     const res = await fetch(url, { cache: 'no-store' });
     if (!res.ok || res.url !== url) return;
@@ -337,6 +338,9 @@ function step(by) {
 }
 
 audio.addEventListener('ended', () => {
+  // Stopped already as the piece ran out, by the timer in its last instant or by a pause at its very end: nothing
+  // follows. (The pause a browser reports at the end of a piece is not held.)
+  if (held) return;
   if (sleepIndex === SLEEPS.length) { held = true; stopSleep(); return; }   // "to the end of this piece"
   if (loop === 'one') { audio.currentTime = 0; go(); return; }
   if (loop === 'once') {
@@ -376,6 +380,9 @@ audio.addEventListener('pause', () => {
 audio.addEventListener('error', async () => {
   if (remote.on || held) return;   // not asked to play: the play button loads it afresh
   const err = audio.error, t = current;
+  // A piece that had begun to play was not reached just now: whichever way the listener came, what follows it lies
+  // ahead. And where a failed load leaves the element playing, a pause during the search below is seen by this.
+  const way = audio.currentTime > 0 ? 1 : dir, going = !audio.paused;
   let why = '没能载入', next = null;
   if (t && !navigator.onLine && 'caches' in window) {
     try {
@@ -386,15 +393,18 @@ audio.addEventListener('error', async () => {
         const here = tracks.filter((x) => x.mood === t.mood);
         const i = here.indexOf(t);
         for (let k = 1; k < here.length && !next; k++) {
-          if (dir > 0 && loop === 'once' && i + k >= here.length) break;
-          const x = here[(i + dir * k + here.length) % here.length];
+          if (way > 0 && loop === 'once' && i + k >= here.length) break;
+          const x = here[(i + way * k + here.length) % here.length];
           if (await kept(x)) next = x;
         }
       }
     } catch (e) { /* no cache to look in: it stops here */ }
   }
   if (audio.error !== err || current !== t || remote.on || held) return;   // something else was pressed meanwhile
-  if (next) { play(next, dir); return; }
+  // A pause that came during the search was not the page's, which holds as it pauses: it was the system's, for a
+  // call, and no piece is started into that.
+  if (going && audio.paused) next = null;
+  if (next) { play(next, way); return; }
   held = true;
   audio.pause();
   showPlaying(false);   // a browser that paused it as the load failed may not have said so
