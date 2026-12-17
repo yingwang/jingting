@@ -164,14 +164,20 @@ def broken(items):
     try:
         if not encoder():
             return '%s lists no AAC encoder; its -version says: %s' % (FFMPEG, says(FFMPEG))
-        done = [p for p in (os.path.join(ROOT, 'audio', t['id'] + '.m4a') for t in items) if os.path.exists(p)]
+        # ffprobe lists the encoders too, so the one set as ffmpeg is also asked what it is.
+        said = says(FFMPEG)
+        if not said.startswith('ffmpeg version'):
+            return '%s does not answer as ffmpeg does; its -version says: %s' % (FFMPEG, said)
+        done =[p for p in (os.path.join(ROOT, 'audio', t['id'] + '.m4a') for t in items) if os.path.exists(p)]
         # Every finished file is tried before giving up, so one damaged file is made again rather than taken for
         # a broken ffprobe. Where none is made yet, ffprobe can only be asked what it is, which proves less.
         if not any(duration(p) for p in done):
             said = says(FFPROBE)
             if done:
-                return '%s reads no length from any of the %d finished files in audio/; its -version says: %s' % (
-                    FFPROBE, len(done), said)
+                # A working ffprobe that reads none of them points at the files instead, and the message says both.
+                return ('%s reads no length from any of the %d finished files in audio/; its -version says: %s. If '
+                        'that is a working ffprobe, the files are damaged: delete them to have them made again'
+                        % (FFPROBE, len(done), said))
             if not said.startswith('ffprobe version'):
                 return '%s does not answer as ffprobe does; its -version says: %s' % (FFPROBE, said)
     except (OSError, ValueError) as e:
@@ -215,7 +221,7 @@ def main(chosen):
     items = [t for t in json.load(open(chosen)) if not t.get('excluded')]
     fault = broken(items)
     if fault:
-        print('stopped before fetching, making or writing anything, as ffmpeg or ffprobe does not work:', fault)
+        print('stopped before fetching, making or writing anything:', fault)
         return 1
     try:
         before = {t['id']: t for t in json.load(open(os.path.join(ROOT, 'data', 'catalog.json')))}
