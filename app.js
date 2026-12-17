@@ -525,10 +525,19 @@ $('play').onclick = () => {
   if (!audio.paused) { held = true; audio.pause(); }
   else if (!castRejoin()) resume();
 };
+// Where the listener is in the piece. One waiting to be loaded again after its connection broke is at the place it
+// will go on from, which the bar shows, until the new load has reached it: the element meanwhile reads the place it
+// failed at, or 0:00 once the load is on its way, and a drag of the bar moves neither.
+function pos() { return broke && !broke.back ? broke.at : audio.currentTime; }
 // Previous, on the page and on the lock screen alike: past the first five seconds, back to the start of the piece.
 function prev() {
   if (remote.on) { if (castTime() > 5) castSeek(0); else step(-1); return; }
-  if (audio.currentTime > 5) { audio.currentTime = 0; broke = null; } else step(-1);
+  if (pos() <= 5) { step(-1); return; }
+  // The bar keeps the place a piece waiting to be loaded again was to go on from, and nothing from the element moves
+  // it before the piece plays, so it is put at the start here.
+  if (broke && !broke.back) showTime(0, audio.duration || current.duration_s);
+  broke = null;
+  audio.currentTime = 0;
 }
 $('prev').onclick = prev;
 $('next').onclick = () => step(1);
@@ -827,7 +836,7 @@ function castBegin(session, resumed) {
     on: true, session, device, loading: false, seq: remote.seq + 1, seekTo: null, seenId: null, topId: -1,
     dragging: false, fadeFrom: resumed ? remote.fadeFrom : null, sent: null, noFade: false, shown: null,
     playing: false, plan: keep('plan'), recheck: resumed, lost: false, failedId: null, hold: false,
-    at: current ? { id: current.id, time: (audio.error && broke ? broke.at : audio.currentTime) || 0 } : null,
+    at: current ? { id: current.id, time: pos() || 0 } : null,
   });
   castUi.sdkConnecting = false;
   if (resumed && !sleepIndex) {
