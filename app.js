@@ -100,6 +100,13 @@ const castUi = {
   airplayApi: false,
   airplayAvail: null,
   airplayOn: false,
+  // asks: requests for a session made so far; picked: the number of the latest request during which the library said
+  // it was connecting to a chosen speaker; missed: the last such attempt failed (the bar says so); remoteTried: Remote
+  // Playback said connecting and has not connected since.
+  asks: 0,
+  picked: 0,
+  missed: false,
+  remoteTried: false,
 };
 
 function keep(name, value) {
@@ -378,6 +385,7 @@ function play(t, way) {
   keep('track', t.id);
   if (remote.on) castLoad(t, 0);
   else { remote.lost = false; audio.preload = 'metadata'; audio.src = castUrl(t.file); go(); }
+  castUi.missed = false;
   showNow();
   markCurrent();
 }
@@ -406,8 +414,9 @@ function showNow() {
   $('nowTitle').textContent = current.title_zh;
   const status = castConnected() ? castStatusText() : '';
   // Why the piece stopped comes first, where a long list of performers cannot push it out of sight. While casting,
-  // that is the speaker's newest media session having failed to load and been stopped.
-  const why = remote.on ? (remote.failedId === remote.topId ? '投放设备没能载入' : '') : audio.error ? note : '';
+  // that is the speaker's newest media session having failed to load and been stopped; otherwise a speaker chosen
+  // that could not be reached (see castMissed) comes before a load that failed here.
+  const why = remote.on ? (remote.failedId === remote.topId ? '投放设备没能载入' : '') : castUi.missed ? '没能连上投放设备' : audio.error ? note : '';
   $('nowSub').textContent = (why ? why + ' · ' : '') + current.composer_zh + ' · ' + current.performer + (status ? ' · ' + status : '');
   // The introduction shows one line until pressed; a new piece starts folded again.
   const intro = $('nowIntro');
@@ -464,6 +473,7 @@ audio.addEventListener('play', () => {
     lapsed = false;
   }
   if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'none';   // a failed load had declared it paused
+  castMissClear();
   showPlaying(true);
 });
 // A pause the page did not make holds the music too: the system's, for a call, during which a failed load must not
@@ -692,6 +702,21 @@ if ('mediaSession' in navigator) {
 function castConnected() {
   return remote.on || castUi.remoteState === 'connected' || castUi.airplayOn;
 }
+const MISS_LATE_MS = 2000;
+// Whether a refused request for a session was a chosen speaker that could not be reached: a failure code, and either
+// the library said it was connecting during the request, or a session_error came too late to be a refusal at once
+// while the library listed a speaker (closed with none listed, desktop Chrome's picker answers session_error too).
+// Never for the picker closed (cancel), a second press (invalid_parameter) or a missing library.
+function castMissed(code, picked, ms, listed) {
+  if (!['session_error', 'timeout', 'receiver_unavailable', 'channel_error'].includes(code)) return false;
+  return picked || (code === 'session_error' && ms >= MISS_LATE_MS && listed);
+}
+// Whether the library lists a speaker it could connect to. A library that cannot say lists none.
+function castListed(context) {
+  try { return context.getCastState() !== cast.framework.CastState.NO_DEVICES_AVAILABLE; } catch (e) { return false; }
+}
+function castMiss() { if (!current || remote.on) return; castUi.missed = true; showNow(); }
+function castMissClear() { if (!castUi.missed) return; castUi.missed = false; showNow(); }
 function castConnecting() {
   return !castConnected() && (castUi.sdkConnecting || castUi.remoteState === 'connecting');
 }
@@ -753,6 +778,7 @@ function airplayPrompt() {
 }
 
 function onCastClick() {
+  castMissClear();
   if (castUi.remoteApi && castUi.remoteState !== 'disconnected') {
     remotePrompt();
     return;
@@ -761,6 +787,8 @@ function onCastClick() {
     try {
       const context = cast.framework.CastContext.getInstance();
       const wasOn = remote.on;
+      const listedAtPress = castListed(context);
+      const mark = ++castUi.asks, asked = Date.now();
       context.requestSession().catch((err) => {
         const code = err && typeof err === 'object' ? err.code : err;
         // A press while the dialog or the connection of an earlier press is still open is refused at once; that
@@ -774,6 +802,9 @@ function onCastClick() {
           try { context.endCurrentSession(true); } catch (e) {}
           return;
         }
+        // A speaker was chosen and could not be reached: the bar says so, and no second picker follows, which would
+        // list the same speakers through the same browser.
+        if (castMissed(code, castUi.picked >= mark, Date.now() - asked, listedAtPress || castListed(context))) { castMiss(); return; }
         if (code === 'extension_missing') {
           castUi.sdkBroken = true;
           updateCastButtons();
@@ -823,9 +854,15 @@ function initCast() {
       updateCastButtons();
       showNow();
     };
-    audio.remote.addEventListener('connecting', syncRemote);
-    audio.remote.addEventListener('connect', syncRemote);
-    audio.remote.addEventListener('disconnect', syncRemote);
+    // A speaker chosen here that could not be reached said connecting, then disconnected without connecting. One that
+    // fails before the connection exists only rejects prompt(), as closing the picker does, and is not told apart.
+    audio.remote.addEventListener('connecting', () => { castUi.remoteTried = true; castUi.missed = false; syncRemote(); });
+    audio.remote.addEventListener('connect', () => { castUi.remoteTried = false; syncRemote(); });
+    audio.remote.addEventListener('disconnect', () => {
+      if (castUi.remoteTried && current) castUi.missed = true;
+      castUi.remoteTried = false;
+      syncRemote();
+    });
     if (typeof audio.remote.watchAvailability === 'function') {
       audio.remote.watchAvailability((avail) => {
         castUi.remoteAvail = !!avail;
@@ -864,6 +901,8 @@ function castReady() {
     });
     context.addEventListener(fw.CastContextEventType.CAST_STATE_CHANGED, (e) => {
       castUi.sdkConnecting = e.castState === fw.CastState.CONNECTING;
+      // Connecting to a speaker chosen during the latest request. Ending a session says connecting too, while still on.
+      if (castUi.sdkConnecting && !remote.on) castUi.picked = castUi.asks;
       updateCastButtons();
     });
     // ORIGIN_SCOPED: after a reload, or in another tab of this site, the page joins the speaker already playing.
@@ -893,6 +932,7 @@ function castBegin(session, resumed) {
     at: current ? { id: current.id, time: pos() || 0 } : null,
   });
   castUi.sdkConnecting = false;
+  castUi.missed = false;
   if (resumed && !sleepIndex) {
     const [i, until] = (keep('sleep') || '').split(' ').map(Number);
     if (i > 0 && i <= SLEEPS.length && until > Date.now()) setSleep(i, i === SLEEPS.length ? 0 : until);
@@ -952,7 +992,11 @@ function castRejoin() {
   try {
     const context = cast.framework.CastContext.getInstance();
     if (context.getCastState() === cast.framework.CastState.NO_DEVICES_AVAILABLE) return false;
-    context.requestSession().catch(() => {});
+    const mark = ++castUi.asks, asked = Date.now();
+    context.requestSession().catch((err) => {
+      const code = err && typeof err === 'object' ? err.code : err;
+      if (castMissed(code, castUi.picked >= mark, Date.now() - asked, true)) castMiss();   // asked only with one listed
+    });
     return true;
   } catch (e) { return false; }
 }
