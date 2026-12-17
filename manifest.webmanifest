@@ -1,7 +1,7 @@
 {
   "name": "静听",
   "short_name": "静听",
-  "description": "舒缓宁静的古典乐，可离线收听。",
+  "description": "舒缓宁静的音乐与声音，可离线收听。",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
