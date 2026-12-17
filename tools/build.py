@@ -311,7 +311,8 @@ def credits(out):
 <title>出处与授权 · 静听</title><link rel="stylesheet" href="styles.css">
 <style>.credits{list-style:none;padding:0}.credits li{background:var(--card);border-radius:14px;padding:12px;margin:0 0 8px}.credits span{color:var(--soft);font-size:13px}</style>
 </head><body><header class="top"><h1 class="name">出处与授权</h1>
-<p class="line">这里的每一段录音都属于公有领域或者可以自由使用，下面一一列出演奏者、授权与原始出处。<a href="./">回到静听</a></p></header>
+<p class="line">这里的每一段录音都属于公有领域或者可以自由使用，下面一一列出演奏者、授权与原始出处。<a href="./">回到静听</a></p>
+<p class="line">在支持投放的浏览器里，本站打开时会从 Google 载入投放脚本；经 Google Cast 投放时，音箱从 jsDelivr 获取录音。</p></header>
 <ol class="credits">
 %s
 </ol></body></html>
