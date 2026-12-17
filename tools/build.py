@@ -211,6 +211,12 @@ def make(item, dest):
         want, got = duration(src), duration(tmp)
         if not got or (want and abs(got - want) > max(2, want * 0.02)):
             raise RuntimeError('the new file lasts %s s and its source %s s' % (got, want))
+        # Such a file would play on the site and in the apps and fail only when sent to a speaker, with nothing to say
+        # why, so it is turned down before it takes the place of the file the catalogue lists. It is given no
+        # fingerprint either, so each run makes it again from the kept source until its input changes.
+        size = os.path.getsize(tmp)
+        if size > CAST_LIMIT:
+            raise RuntimeError('its file is %d bytes, and a speaker can be given none over %d' % (size, CAST_LIMIT))
         os.replace(tmp, dest)
     finally:
         if os.path.exists(tmp): os.remove(tmp)
@@ -256,8 +262,8 @@ def main(chosen):
                 save(built)
                 dur = duration(dest)
                 if not dur: raise RuntimeError('ffprobe reads no length from the new file')
-            # Such a file would play on the site and in the apps and fail only when sent to a speaker, with nothing
-            # to say why, so it is turned down here. It stays as made and is not made again until its input changes.
+            # make() turns down a new file over the limit; one made before it did is turned down here. That stays as
+            # made and is not made again until its input changes.
             size = os.path.getsize(dest)
             if size > CAST_LIMIT:
                 raise RuntimeError('its file is %d bytes, and a speaker can be given none over %d' % (size, CAST_LIMIT))
