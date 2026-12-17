@@ -36,9 +36,12 @@ let lapsed = false;           // the timer ran out while held: a start the liste
 let dir = 1;                  // the way the latest change of piece went: -1 after a step back, 1 after anything else
 // A piece that had begun to play when its connection broke: at, the place it had got to, where it is taken up again;
 // tries, the times the page has loaded it again by itself; back, set once a new load is at that place. Null until
-// then, and again once it has played on from there or another piece is chosen.
+// then, and again once it has played on from there or another piece is chosen. A piece remembered from an earlier
+// visit is held here too, to be taken up where it was (remembered, see start).
 let broke = null;
 const AGAIN_MS = [300, 1500, 4000];   // the waits before those loads
+const PLACE_MS = 5000;        // how often the place in a piece is kept while it plays
+let placeSaid = '', placeAt = 0;   // the place this page last wrote, and when
 // The columns being saved, each with the number of the piece it is fetching. Each column is saved on its own, so the
 // button stays live on another column meanwhile and speaks for that one.
 const saving = {};
@@ -382,7 +385,7 @@ function play(t, way) {
   current = t;
   dir = way < 0 ? -1 : 1;
   broke = null;
-  keep('track', t.id);
+  keepTrack(t, 0);
   if (remote.on) castLoad(t, 0);
   else { remote.lost = false; audio.preload = 'metadata'; audio.src = castUrl(t.file); go(); }
   castUi.missed = false;
@@ -402,7 +405,7 @@ function go() {
 
 // Play the piece in the bar. After a failed load the element does not fetch the same address again by itself, so it
 // is loaded afresh: the connection may be back. It starts from the beginning, or where its connection broke if it
-// had begun (see the loadedmetadata listener).
+// had begun, or where it was left at an earlier visit (see the loadedmetadata listener).
 function resume() {
   if (audio.error) audio.load();
   go();
@@ -484,6 +487,7 @@ audio.addEventListener('pause', () => {
   if (!audio.paused) return;
   if (!audio.ended && !audio.error) held = true;
   if (!remote.on) showPlaying(false);
+  keepPlace(true);
 });
 // A piece that cannot be loaded or decoded is left silent at 0:00 with nothing to follow it. Chrome pauses the element
 // as it reports this, where the standard leaves it playing, so whether to go on is read from held. Offline, a piece
@@ -547,12 +551,19 @@ audio.addEventListener('error', async () => {
   showNow();
   if (broke) showTime(broke.at, audio.duration || t.duration_s);   // where the play button takes it up
 });
-// A piece loaded again after its connection broke goes on from where it had got to.
+// A piece loaded again after its connection broke, or remembered from an earlier visit, goes on from where it had got
+// to.
 audio.addEventListener('loadedmetadata', () => {
-  if (broke && !remote.on) { audio.currentTime = broke.at; broke.back = true; }
+  if (!broke || remote.on) return;
+  // A place remembered from an earlier visit is of the recording then: in the last two seconds of this one, it
+  // starts over. (A place where the connection broke is always taken up.)
+  if (broke.remembered && startOver(broke.at, audio.duration)) { broke = null; showTime(0, audio.duration); return; }
+  audio.currentTime = broke.at;
+  broke.back = true;
 });
 // A new load, of this piece or another, starts afresh: what stopped the last one no longer holds.
 audio.addEventListener('loadstart', () => { if (note) { note = ''; showNow(); } });
+audio.addEventListener('seeked', () => keepPlace(true));
 audio.addEventListener('timeupdate', () => {
   if (remote.on) return;
   // Played on well past the place where the connection broke: that break is over, and another is met afresh.
@@ -566,6 +577,7 @@ audio.addEventListener('timeupdate', () => {
     $('seek').setAttribute('aria-valuetext', spoken(audio.currentTime) + '，共 ' + spoken(all));
   }
   sleepTick();
+  keepPlace(false);
 });
 $('seek').addEventListener('input', (e) => {
   if (remote.on) { castDrag(Number(e.target.value) / 1000); return; }
@@ -586,10 +598,45 @@ $('play').onclick = () => {
   if (!audio.paused) { held = true; audio.pause(); }
   else if (!castRejoin()) resume();
 };
-// Where the listener is in the piece. One waiting to be loaded again after its connection broke is at the place it
-// will go on from, which the bar shows, until the new load has reached it: the element meanwhile reads the place it
-// failed at, or 0:00 once the load is on its way, and a drag of the bar moves neither.
+// Where the listener is in the piece. One waiting to be loaded again after its connection broke, or remembered from an
+// earlier visit, is at the place it will go on from, which the bar shows, until the new load has reached it: the
+// element meanwhile reads the place it failed at, or 0:00 once the load is on its way, and a drag of the bar moves
+// neither.
 function pos() { return broke && !broke.back ? broke.at : audio.currentTime; }
+// Where a piece remembered from an earlier visit is taken up: the place kept with it, in whole seconds, unless that is
+// not of this piece, not a time, or in its last two seconds, when it starts over (the same rule as the Android apps).
+function resumeAt(saved, t) {
+  if (!t || typeof saved !== 'string') return 0;
+  const i = saved.lastIndexOf(' ');
+  if (i <= 0 || saved.slice(0, i) !== t.id) return 0;
+  const s = Number(saved.slice(i + 1));
+  return !isFinite(s) || s <= 0 || startOver(s, t.duration_s) ? 0 : Math.floor(s);
+}
+// A place this close to the end of a piece of this length starts the piece over instead. An unknown length keeps it.
+function startOver(s, end) { return isFinite(end) && end > 0 && s >= end - 2; }
+// Keeps where the listener is in the piece in the bar, for a page opened again to go on from. Not while the element
+// does not yet know where it is (a piece just loaded, a takeover from a speaker waiting for the piece's length): the
+// place kept stays. At most every PLACE_MS unless forced, and not when it is the text this page wrote last.
+function keepPlace(force) {
+  if (!current) return;
+  let at;
+  if (remote.on) { if (!remote.at || remote.at.id !== current.id) return; at = remote.at.time; }
+  else if (broke && !broke.back) at = broke.at;
+  else if (audio.readyState >= 1 && audio.src === castUrl(current.file)) at = audio.currentTime;
+  else return;
+  const said = current.id + ' ' + Math.floor(Math.max(0, at));
+  if (said === placeSaid || (!force && Date.now() - placeAt < PLACE_MS)) return;
+  placeSaid = said;
+  placeAt = Date.now();
+  keep('place', said);
+}
+// A new piece in the bar, remembered with its place.
+function keepTrack(t, at) {
+  keep('track', t.id);
+  placeSaid = t.id + ' ' + Math.floor(Math.max(0, at || 0));
+  placeAt = Date.now();
+  keep('place', placeSaid);
+}
 // Previous, on the page and on the lock screen alike: past the first five seconds, back to the start of the piece.
 function prev() {
   if (remote.on) { if (castTime() > 5) castSeek(0); else step(-1); return; }
@@ -757,7 +804,7 @@ function prepareAudioForCast() {
     const first = inMood()[0] || tracks[0];
     if (!first) return false;
     current = first;
-    keep('track', first.id);
+    keepTrack(first, 0);
     showNow();
     markCurrent();
   }
@@ -967,7 +1014,7 @@ function castEnd() {
   const t = at && tracks.find((x) => x.id === at.id);
   if (t) {
     current = t;
-    keep('track', t.id);
+    keepTrack(t, at.time);
     const url = castUrl(t.file);
     if (audio.src !== url) audio.src = url;
     // With the piece's length not known yet, the place is set once it is. That may come only after another piece has
@@ -1048,7 +1095,7 @@ function castSync() {
       remote.at = { id: t.id, time: remote.seekTo !== null ? remote.seekTo : m.getEstimatedTime() };
       remote.dur = m.media.duration || t.duration_s;
       remote.playing = m.playerState === P.PLAYING || m.playerState === P.BUFFERING || m.loadingItemId != null;
-      if (!current || current.id !== t.id) { current = t; dir = 1; keep('track', t.id); showNow(); markCurrent(); }
+      if (!current || current.id !== t.id) { current = t; dir = 1; keepTrack(t, remote.at.time); showNow(); markCurrent(); }
       if (m.playerState === P.IDLE && m.idleReason === chrome.cast.media.IdleReason.ERROR) {
         // The speaker could not load the piece. With "repeat one" it tries again some twenty times a second for as
         // long as it is left, and the bar sits at 0:00; stop it once, and the page shows the piece paused, and why.
@@ -1080,6 +1127,7 @@ function castSync() {
     remote.shown = remote.playing;
     navigator.mediaSession.playbackState = remote.playing ? 'playing' : 'paused';
   }
+  keepPlace(!remote.playing);
 }
 
 function showTime(time, dur) {
@@ -1213,6 +1261,9 @@ function castReplan(wait) {
 }
 // The screen locked straight after a press: what is waiting is sent before the page is put to sleep.
 document.addEventListener('visibilitychange', () => { if (document.hidden && remote.on) castReplan(); });
+// The page may be put away for good from here on (closed, or discarded while in the background): the place is kept.
+document.addEventListener('visibilitychange', () => { if (document.hidden) keepPlace(true); });
+window.onpagehide = () => keepPlace(true);
 
 // Play: carry on if the speaker holds a piece from here, queued for the loop and timer as they are now. Otherwise
 // (nothing sent yet, the column played out, the loop or timer changed while paused, or a timer, which counts from
@@ -1329,8 +1380,17 @@ async function start() {
   showLoop();
   showSleep();
   const last = tracks.find((t) => t.id === keep('track'));
-  // The bar shows the piece's length at once: timeupdate, which otherwise fills it in, waits for play.
-  if (last) { current = last; audio.src = castUrl(last.file); showNow(); showTime(0, last.duration_s); }
+  // The piece is taken up where it was left (see resumeAt and the loadedmetadata listener). The bar shows that place
+  // and the piece's length at once: timeupdate, which otherwise fills them in, waits for play.
+  if (last) {
+    current = last;
+    const at = resumeAt(keep('place'), last);
+    placeSaid = last.id + ' ' + at;   // an idle page put away does not write it again over another tab's
+    if (at > 0) broke = { at, tries: 0, back: false, remembered: true };
+    audio.src = castUrl(last.file);
+    showNow();
+    showTime(at, last.duration_s);
+  }
   else if (inMood()[0]) {
     if (!('WebKitPlaybackTargetAvailabilityEvent' in window)) audio.preload = 'none';
     audio.src = castUrl(inMood()[0].file);
