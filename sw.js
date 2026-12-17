@@ -1,6 +1,11 @@
 'use strict';
 // The page itself is kept so the site opens without a connection; a column's music is kept
 // when the listener saves it, and then played from here, a part at a time as the player asks.
+// The page's files are kept as one version, so that a page opened from the kept copy never runs a script written for
+// another. They are written only all together: at install, and by a renewal some seconds after a page is opened, which
+// asks the server for every file afresh and keeps them only when all came back. A deploy that changes a page file
+// therefore needs no new SHELL name: the first visit after it renews the copy. Taking a file out of SHELL_FILES does
+// need one, or the old copy of that file would stay and still be given.
 const SHELL = 'jingting-shell-v6';
 // The music keeps its first name: the page opens it by that name, and the listener's saved columns are in it.
 const AUDIO = 'audio-v1';
@@ -8,8 +13,10 @@ const AUDIO = 'audio-v1';
 // name: the unprefixed ones it used before, and earlier 'jingting-shell-' versions. The music is never among them.
 const OLD = ['shell-v1', 'shell-v2', 'shell-v3', 'shell-v4', 'shell-v5'];
 const outdated = (k) => k !== SHELL && (OLD.includes(k) || k.startsWith('jingting-shell-'));
-// How long a page file waits for the network before the kept copy is given instead.
+// How long a page waits for the network before the kept copy is given instead.
 const WAIT_MS = 3000;
+// How long after a page is answered the kept copy is renewed: by then a page given the copy has asked for its files.
+const RENEW_MS = 10000;
 const SHELL_FILES = [
   './', 'index.html', 'styles.css', 'app.js', 'credits.html', 'data/catalog.json',
   'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png',
@@ -34,26 +41,94 @@ self.addEventListener('fetch', (e) => {
   // Other sites (the cast library from gstatic) are left to the browser: neither answered from here nor kept.
   if (url.origin !== location.origin) return;
   if (url.pathname.includes('/audio/')) { e.respondWith(audio(req)); return; }
-  e.respondWith(shell(e, req));
+  if (req.mode !== 'navigate') { e.respondWith(file(e.clientId, req)); return; }
+  const answer = shell(e, req);
+  e.respondWith(answer);
+  // Each page opened renews the kept copy a while after it is answered. waitUntil is asked now, while the event still
+  // allows it, and keeps the worker alive until the renewal is over.
+  e.waitUntil(answer.catch(() => {}).then(renewSoon));
 });
+
+const pause = (ms) => new Promise((done) => setTimeout(done, ms));
+// Only this site's own kept copy is looked in: other sites on this origin keep caches of their own. It holds each file
+// under its address without a query, so a query is ignored.
+const kept = (req) => caches.open(SHELL).then((c) => c.match(req, { ignoreSearch: true }));
 
 // The page: the latest when the network answers well within a few seconds, the kept copy when it does not, so that a
 // connection that barely works, or a passing error from the server, does not leave the listener a blank page.
-// Without a kept copy the network's answer is all there is.
+// A page given the kept copy is remembered by its client id, and its files are given from the same copy. Without an
+// id it could not be remembered, so it waits for the network as long as that takes, as the site did before the limit.
+// Without a kept copy the network's answer is all there is; when the network fails, the kept index.html is.
 async function shell(e, req) {
+  const id = e.resultingClientId;
   const fresh = fetch(req);
-  // The copy is kept under its address without the query, where the lookups find it, so variants do not pile up.
-  // An answer that comes after the kept copy was given still refreshes it. waitUntil is asked before the first
-  // await, while the event still allows it.
-  e.waitUntil(fresh.then((res) => {
-    if (!res.ok) return;
-    const copy = res.clone();
-    return caches.open(SHELL).then((c) => c.put(req.url.split('?')[0], copy));
-  }).catch(() => {}));
-  const quick = await Promise.race([fresh.catch(() => null), new Promise((done) => setTimeout(done, WAIT_MS))]);
+  const net = fresh.catch(() => null);
+  const quick = await (id ? Promise.race([net, pause(WAIT_MS)]) : net);
   if (quick && quick.status < 400) return quick;
-  const kept = await caches.match(req, { ignoreSearch: true });
-  return kept || fresh.catch(() => caches.match('index.html'));
+  const hit = await given(req, id);
+  return hit || fresh.catch(() => given('index.html', id));
+}
+
+// A file of the page. A page given the kept copy has its files from the same copy, and from the network only those the
+// copy does not hold. Any other page has them from the network however long it takes, so that they match the page,
+// and from the kept copy only when the network fails or answers with an error.
+async function file(id, req) {
+  if (remembered.has(id)) {
+    const hit = await kept(req);
+    if (hit) return hit;
+  }
+  const res = await fetch(req).catch(() => null);
+  if (res && res.status < 400) return res;
+  return (await kept(req)) || res || kept('index.html');
+}
+
+// Pages given the kept copy, by client id. A page asks for its files as it opens, so the latest twenty are enough.
+const remembered = new Set();
+function remember(id) {
+  remembered.add(id);
+  if (remembered.size > 20) remembered.delete(remembered.values().next().value);
+}
+
+// Before a page is given the kept copy, a renewal under way is stopped and the next one put off, so that the copy does
+// not change while the page asks for its files; the page is remembered by the id its requests will carry.
+async function given(req, id) {
+  await hold();
+  const hit = await kept(req);
+  if (hit && id) remember(id);
+  return hit;
+}
+
+// The renewal waiting or under way, the time it may start, and the means to stop its requests.
+let renewal = null;
+let due = 0;
+let stop = null;
+
+// One renewal at a time: a page opened while one waits joins it and puts it off, so it starts RENEW_MS after the last.
+function renewSoon() {
+  due = Date.now() + RENEW_MS;
+  if (!renewal) renewal = renew().catch(() => {}).then(() => { renewal = null; stop = null; });
+  return renewal;
+}
+
+// Every file is asked of the server afresh ('no-cache' has the browser check what it holds), and addAll writes them in
+// one go only when all came back ok. A renewal that fails, is stopped, or whose worker is stopped leaves the copy whole
+// as it was, and the next page opened tries again.
+async function renew() {
+  while (Date.now() < due) await pause(due - Date.now());
+  const ask = new AbortController();
+  stop = ask;
+  const c = await caches.open(SHELL);
+  await c.addAll(SHELL_FILES.map((u) => new Request(u, { cache: 'no-cache', signal: ask.signal })));
+}
+
+// A renewal stopped while its files are coming writes nothing and ends at once. One that has them all may be writing
+// already, which cannot be stopped, so the page waits for it to end and reads the copy as written. The wait is bounded
+// for a browser that lets addAll run on after the stop; the page then has the copy as it stands.
+async function hold() {
+  due = Date.now() + RENEW_MS;
+  if (!stop) return;
+  stop.abort();
+  await Promise.race([renewal, pause(WAIT_MS)]);
 }
 
 async function audio(req) {
