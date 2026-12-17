@@ -181,21 +181,25 @@ async function markSaved() {
   // A call for the column left a moment ago, or from before a piece was saved, can finish after a later one; only the
   // latest writes, so the marks and the button are those of the column on screen.
   const seq = ++marks;
+  const old = [];
   let kept = 0;
   try {
     const cache = await caches.open(AUDIO_CACHE);
     for (const t of here) {
-      const hit = await cache.match(new URL(t.file, location.href).href);
+      const url = new URL(t.file, location.href).href;
+      const hit = await cache.match(url);
       if (seq !== marks) return;
       const row = document.querySelector('.track[data-id="' + t.id + '"]');
       if (row) row.classList.toggle('saved', !!hit);
       if (hit) kept++;
+      if (hit && remade(hit, t.bytes)) old.push({ url, bytes: t.bytes });
     }
   } catch (e) {
     // The browser keeps nothing for this site: storage turned off for it, or a private window that refuses it.
     kept = -1;
   }
   if (seq !== marks) return;
+  if (old.length && kept >= 0) renew(old);
   const n = here.length, at = saving[mood], why = stopped[mood];
   const mb = Math.round(here.reduce((a, t) => a + (t.bytes || 0), 0) / 1048576);
   const all = !at && kept === n && n > 0;
@@ -246,6 +250,46 @@ async function saveMood() {
   if (full) stopped[m] = 'full';
   else if (failed) stopped[m] = 'failed';
   markSaved();
+}
+
+// A saved copy of another length than the catalogue gives its file: the recording has been made again since. A copy
+// or a catalogue that gives no length says nothing.
+function remade(hit, bytes) {
+  const n = Number(hit.headers.get('Content-Length'));
+  return Number.isInteger(bytes) && bytes > 0 && Number.isInteger(n) && n > 0 && n !== bytes;
+}
+
+// A recording made again keeps its name, so the copy saved before would go on being played, with a connection or
+// without, and nothing would show that it is the old one. Such a copy is replaced once the new file has arrived whole
+// and is of the length the catalogue gives; until then the old one stays, for it is the listener's and still plays
+// with no connection. Each is tried once in a visit. Not over a connection that is paid for by the megabyte or that
+// the browser was asked to spare, and not the piece in the player, which may be playing from the copy: those wait.
+const renewed = new Set();
+let renewing = false;
+async function renew(old) {
+  const net = navigator.connection;
+  if (renewing || !navigator.onLine || (net && (net.saveData || net.type === 'cellular'))) return;
+  renewing = true;
+  try {
+    const cache = await caches.open(AUDIO_CACHE);
+    for (const { url, bytes } of old) {
+      if (renewed.has(url) || audio.src === url) continue;
+      renewed.add(url);
+      // The query takes the request past the copy kept here, and past a copy of the old file held on the way.
+      const res = await fetch(url + '?b=' + bytes, { cache: 'no-store' });
+      if (!res.ok || res.status !== 200 || Number(res.headers.get('Content-Length')) !== bytes) {
+        if (res.body) res.body.cancel().catch(() => {});
+        continue;
+      }
+      const body = await res.blob();
+      if (body.size !== bytes || audio.src === url) continue;
+      await cache.put(url, new Response(body, { headers: res.headers }));
+    }
+  } catch (e) {
+    // What was not replaced stays as it was, to be tried again at a later look or visit.
+  } finally {
+    renewing = false;
+  }
 }
 
 // Pieces taken out of the catalogue stay among the listener's saved music, taking room, until they are removed here.
