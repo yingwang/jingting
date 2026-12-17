@@ -642,8 +642,9 @@ function prev() {
   if (remote.on) { if (castTime() > 5) castSeek(0); else step(-1); return; }
   if (pos() <= 5) { step(-1); return; }
   // The bar keeps the place a piece waiting to be loaded again was to go on from, and nothing from the element moves
-  // it before the piece plays, so it is put at the start here.
-  if (broke && !broke.back) showTime(0, audio.duration || current.duration_s);
+  // it before the piece plays, so it is put at the start here, and so is the place kept for the next visit: with the
+  // element not yet loaded, setting its time below raises no seeked to write it.
+  if (broke && !broke.back) { showTime(0, audio.duration || current.duration_s); keepTrack(current, 0); }
   broke = null;
   // A piece whose load failed stays silent until it is loaded again: now, if the music is wanted, which also ends a
   // wait to load it where it broke; otherwise the play button does it.
